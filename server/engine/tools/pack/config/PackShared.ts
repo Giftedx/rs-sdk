@@ -735,7 +735,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, 1565507783);
+                return Packet.checkcrc(client.data, 0, client.pos, -1719898956);
             }
         );
     }
@@ -786,7 +786,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
             },
             (client: Packet, _server: Packet): boolean => {
                 // Extended through pvp_death_mark1000; canonical prefix CRC 266133304.
-                return Packet.checkcrc(client.data, 0, client.pos, 1317612926);
+                return Packet.checkcrc(client.data, 0, client.pos, -1397499701);
             }
         );
     }
