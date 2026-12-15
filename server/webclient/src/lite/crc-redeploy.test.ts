@@ -73,7 +73,7 @@ interface MockState {
 function startMockServer(servedChecksums: number[]): { port: number; state: MockState; stop(): void } {
     const state: MockState = { crcFetches: 0, loginAttempts: [] };
 
-    const server = Bun.serve<{ buf: number[]; stage: number }, object>({
+    const server = Bun.serve<{ buf: number[]; stage: number }>({
         port: 0,
         fetch(req, srv) {
             const url = new URL(req.url);
