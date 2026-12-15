@@ -4,7 +4,7 @@ import { join } from 'node:path';
 async function runChild(mode: string) {
     // Exercise the real managed SDK connection and process lifetime. The
     // gateway is local and supplies fabricated ticks; no game client is used.
-    const server = Bun.serve<{ timer?: ReturnType<typeof setInterval>; tick: number }, {}>({
+    const server = Bun.serve<{ timer?: ReturnType<typeof setInterval>; tick: number }>({
         port: 0,
         fetch(req, srv) {
             if (srv.upgrade(req, { data: { tick: 0 } })) return;

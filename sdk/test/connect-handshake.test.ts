@@ -12,7 +12,7 @@ import { BotSDK } from '../index';
 
 type GatewayScript = (ws: { send(data: string): void; close(): void }) => void;
 
-let server: Server | null = null;
+let server: Server<undefined> | null = null;
 
 /** A one-shot fake gateway whose sdk_connect response is scripted per test. */
 function fakeGateway(onConnect: GatewayScript): string {
