@@ -64,7 +64,7 @@
     "husky": "9.1.7",
     "lint-staged": "17.7.0",
     "prettier": "3.10.2",
-    "prisma": "6.19.3",
+    "prisma": "7.10.1",
     "prisma-kysely": "2.3.0",
     "typescript-eslint": "8.75.0"
   },
