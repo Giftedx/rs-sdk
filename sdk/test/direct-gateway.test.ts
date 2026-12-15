@@ -7,7 +7,7 @@ import type { Server } from 'bun';
 
 import { deriveGatewayUrl, forgetDirectGateway, preferDirectGateway } from '../index';
 
-let server: Server | null = null;
+let server: Server<undefined> | null = null;
 afterEach(() => {
     server?.stop(true);
     server = null;
