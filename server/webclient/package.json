@@ -12,19 +12,19 @@
         "watch": "bun --watch run bundle.ts dev"
     },
     "dependencies": {
-        "fflate": "^0.8.2"
+        "fflate": "^0.8.4"
     },
     "devDependencies": {
         "@eslint/js": "^9.39.2",
         "@types/bun": "latest",
         "@types/node-forge": "^1.3.14",
         "eslint": "^9.39.2",
-        "globals": "^17.0.0",
-        "jiti": "^2.6.1",
-        "node-forge": "^1.3.2",
-        "prettier": "^3.7.1",
-        "terser": "^5.46.0",
-        "typescript-eslint": "^8.53.0"
+        "globals": "^17.15.0",
+        "jiti": "^2.7.0",
+        "node-forge": "^1.4.4",
+        "prettier": "^3.10.2",
+        "terser": "^5.51.4",
+        "typescript-eslint": "^8.75.0"
     },
     "peerDependencies": {
         "typescript": "^5.0.0"
