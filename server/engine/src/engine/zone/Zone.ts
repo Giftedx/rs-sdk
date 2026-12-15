@@ -1,6 +1,7 @@
 import ObjType from '#/cache/config/ObjType.js';
 import { CoordGrid } from '#/engine/CoordGrid.js';
 import { EntityLifeCycle } from '#/engine/entity/EntityLifeCycle.js';
+import Entity from '#/engine/entity/Entity.js';
 import Loc from '#/engine/entity/Loc.js';
 import NonPathingEntity from '#/engine/entity/NonPathingEntity.js';
 import Npc from '#/engine/entity/Npc.js';
@@ -32,6 +33,69 @@ import LinkList from '#/datastruct/LinkList.js';
 import ServerGameProtRepository from '#/network/game/server/ServerGameProtRepository.js';
 import DoublyLinkList from '#/datastruct/DoublyLinkList.js';
 
+const DONE: IteratorResult<never> = { value: undefined as never, done: true };
+const EMPTY_ITER: IterableIterator<never> = {
+    next() {
+        return DONE;
+    },
+    [Symbol.iterator]() {
+        return this;
+    }
+} as unknown as IterableIterator<never>;
+
+class ValidFilterIterator<T extends Entity> implements IterableIterator<T> {
+    private readonly inner: IterableIterator<T>;
+
+    constructor(inner: IterableIterator<T>) {
+        this.inner = inner;
+    }
+
+    [Symbol.iterator](): IterableIterator<T> {
+        return this;
+    }
+
+    next(): IteratorResult<T> {
+        while (true) {
+            const step = this.inner.next();
+            if (step.done) {
+                return DONE;
+            }
+            if (step.value.isValid()) {
+                return step;
+            }
+        }
+    }
+}
+
+class CoordFilterIterator<T extends Entity> implements IterableIterator<T> {
+    private readonly inner: IterableIterator<T>;
+    private readonly coord: number;
+    private readonly safe: boolean;
+
+    constructor(inner: IterableIterator<T>, coord: number, safe: boolean) {
+        this.inner = inner;
+        this.coord = coord;
+        this.safe = safe;
+    }
+
+    [Symbol.iterator](): IterableIterator<T> {
+        return this;
+    }
+
+    next(): IteratorResult<T> {
+        while (true) {
+            const step = this.inner.next();
+            if (step.done) {
+                return DONE;
+            }
+            const entity = step.value;
+            if ((!this.safe || entity.isValid()) && CoordGrid.packZoneCoord(entity.x, entity.z) === this.coord) {
+                return step;
+            }
+        }
+    }
+}
+
 export default class Zone {
     private static readonly SIZE: number = 8 * 8;
     private static readonly LOCS: number = this.SIZE << 2;
@@ -56,6 +120,9 @@ export default class Zone {
     // zone events
     private readonly events: Set<ZoneEvent>;
     private shared: Uint8Array | null = null;
+    private baselineSaved: boolean = false;
+    private baselineLocs: Loc[] | null = null;
+    private baselineObjs: Array<{ obj: Obj; count: number }> | null = null;
 
     constructor(index: number) {
         this.index = index;
@@ -65,6 +132,68 @@ export default class Zone {
         this.level = coord.level;
         this.events = new Set();
         this.entityEvents = new Map();
+    }
+
+    private markDirty(): void {
+        if (this.baselineSaved || !World.gameMap?.trackDirtyZones) {
+            return;
+        }
+        this.baselineSaved = true;
+        this.baselineLocs = Array.from(this.locs.all());
+        this.baselineObjs = Array.from(this.objs.all(), obj => ({ obj, count: obj.baseCount }));
+        World.gameMap.markZoneDirty(this);
+    }
+
+    restoreBaseline(): void {
+        if (!this.baselineSaved) {
+            this.reset();
+            return;
+        }
+        for (const loc of Array.from(this.locs.all())) {
+            loc.unlink();
+            loc.setLifeCycle(-1);
+        }
+        const savedLocs = this.baselineLocs ?? [];
+        for (let i = 0; i < savedLocs.length; i++) {
+            const loc = savedLocs[i];
+            loc.revert();
+            loc.isActive = true;
+            loc.setLifeCycle(-1);
+            loc.lastLifecycleTick = -1;
+            this.locs.addTail(loc);
+        }
+        this.locsCount = savedLocs.length;
+
+        for (const obj of Array.from(this.objs.all())) {
+            obj.unlink();
+            obj.setLifeCycle(-1);
+        }
+        const savedObjs = this.baselineObjs ?? [];
+        for (let i = 0; i < savedObjs.length; i++) {
+            const { obj, count } = savedObjs[i];
+            obj.count = count;
+            obj.isActive = true;
+            obj.receiver64 = Obj.NO_RECEIVER;
+            obj.reveal = -1;
+            obj.lastChange = -1;
+            obj.setLifeCycle(-1);
+            obj.lastLifecycleTick = -1;
+            this.objs.addTail(obj);
+        }
+        this.objsCount = savedObjs.length;
+
+        this.reset();
+        this.baselineSaved = false;
+        this.baselineLocs = null;
+        this.baselineObjs = null;
+    }
+
+    get totalPlayers(): number {
+        return this.playersCount;
+    }
+
+    get totalNpcs(): number {
+        return this.npcsCount;
     }
 
     get totalLocs(): number {
@@ -104,8 +233,15 @@ export default class Zone {
     }
 
     computeShared(): void {
+        if (this.events.size === 0) {
+            return;
+        }
+
         const buf: Packet = Packet.alloc(1);
-        for (const event of this.enclosed()) {
+        for (const event of this.events) {
+            if (event.type !== ZoneEventType.ENCLOSED) {
+                continue;
+            }
             // console.log(event.message);
             const encoder: ServerGameZoneMessageEncoder<ServerGameZoneMessage> | undefined = ServerGameProtRepository.getZoneEncoder(event.message);
             if (typeof encoder === 'undefined') {
@@ -215,7 +351,10 @@ export default class Zone {
             return;
         }
         player.write(new UpdateZonePartialFollows(this.x, this.z, player.originX, player.originZ));
-        for (const event of this.follows()) {
+        for (const event of this.events) {
+            if (event.type !== ZoneEventType.FOLLOWS) {
+                continue;
+            }
             if (event.receiver64 !== Obj.NO_RECEIVER && event.receiver64 !== player.hash64) {
                 continue;
             }
@@ -246,6 +385,7 @@ export default class Zone {
     // ---- locs ----
 
     addLoc(loc: Loc): void {
+        this.markDirty();
         const coord: number = CoordGrid.packZoneCoord(loc.x, loc.z);
         if (loc.lifecycle === EntityLifeCycle.DESPAWN) {
             this.locs.addTail(loc);
@@ -257,6 +397,7 @@ export default class Zone {
     }
 
     changeLoc(loc: Loc) {
+        this.markDirty();
         // If a loc is inactive, it should be set to active when we call a change
         loc.isActive = true;
 
@@ -269,6 +410,7 @@ export default class Zone {
     }
 
     removeLoc(loc: Loc): void {
+        this.markDirty();
         const coord: number = CoordGrid.packZoneCoord(loc.x, loc.z);
         loc.unlink();
 
@@ -295,16 +437,19 @@ export default class Zone {
     }
 
     mergeLoc(loc: Loc, player: Player, startCycle: number, endCycle: number, south: number, east: number, north: number, west: number): void {
+        this.markDirty();
         this.queueEvent(loc, new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new LocMerge(loc.x, loc.z, loc.shape, loc.angle, loc.type, startCycle, endCycle, player.slot, east, south, west, north)));
     }
 
     animLoc(loc: Loc, seq: number): void {
+        this.markDirty();
         this.queueEvent(loc, new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new LocAnim(CoordGrid.packZoneCoord(loc.x, loc.z), loc.shape, loc.angle, seq)));
     }
 
     // ---- objs ----
 
     addObj(obj: Obj, receiver64: bigint): void {
+        this.markDirty();
         const coord: number = CoordGrid.packZoneCoord(obj.x, obj.z);
         if (obj.lifecycle === EntityLifeCycle.DESPAWN) {
             if (this.totalObjs >= Zone.OBJS) {
@@ -331,6 +476,7 @@ export default class Zone {
     }
 
     revealObj(obj: Obj): void {
+        this.markDirty();
         const objType: ObjType = ObjType.get(obj.type);
 
         obj.lastChange = -1;
@@ -352,6 +498,7 @@ export default class Zone {
     }
 
     changeObj(obj: Obj, oldCount: number, newCount: number): void {
+        this.markDirty();
         obj.count = newCount;
         obj.lastChange = World.currentTick;
 
@@ -361,6 +508,7 @@ export default class Zone {
     }
 
     removeObj(obj: Obj): void {
+        this.markDirty();
         const coord: number = CoordGrid.packZoneCoord(obj.x, obj.z);
         if (obj.lifecycle === EntityLifeCycle.DESPAWN) {
             obj.unlink();
@@ -400,10 +548,12 @@ export default class Zone {
     // ---- not tied to any entities ----
 
     animMap(x: number, z: number, spotanim: number, height: number, delay: number): void {
+        this.markDirty();
         this.events.add(new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new MapAnim(CoordGrid.packZoneCoord(x, z), spotanim, height, delay)));
     }
 
     mapProjAnim(x: number, z: number, dstX: number, dstZ: number, target: number, spotanim: number, srcHeight: number, dstHeight: number, startDelay: number, endDelay: number, peak: number, arc: number): void {
+        this.markDirty();
         this.events.add(new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new MapProjAnim(x, z, dstX, dstZ, target, spotanim, srcHeight, dstHeight, startDelay, endDelay, peak, arc)));
     }
 
@@ -413,48 +563,44 @@ export default class Zone {
      * Generates players that are currently "visible" in this zone.
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getAllPlayersSafe(reverse: boolean = false): IterableIterator<Player> {
-        for (const player of this.players.all(reverse)) {
-            if (player.isValid()) {
-                yield player;
-            }
+    getAllPlayersSafe(reverse: boolean = false): IterableIterator<Player> {
+        if (this.playersCount === 0) {
+            return EMPTY_ITER;
         }
+        return new ValidFilterIterator(this.players.all(reverse));
     }
 
     /**
      * Generates npcs that are currently "visible" in this zone.
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getAllNpcsSafe(reverse: boolean = false): IterableIterator<Npc> {
-        for (const npc of this.npcs.all(reverse)) {
-            if (npc.isValid()) {
-                yield npc;
-            }
+    getAllNpcsSafe(reverse: boolean = false): IterableIterator<Npc> {
+        if (this.npcsCount === 0) {
+            return EMPTY_ITER;
         }
+        return new ValidFilterIterator(this.npcs.all(reverse));
     }
 
     /**
      * Generates all objs that are currently "visible" in this zone.
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getAllObjsSafe(reverse: boolean = false): IterableIterator<Obj> {
-        for (const obj of this.objs.all(reverse)) {
-            if (obj.isValid()) {
-                yield obj;
-            }
+    getAllObjsSafe(reverse: boolean = false): IterableIterator<Obj> {
+        if (this.objsCount === 0) {
+            return EMPTY_ITER;
         }
+        return new ValidFilterIterator(this.objs.all(reverse));
     }
 
     /**
      * Generates objs that are currently "visible" in this zone on the specified coord (tile).
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getObjsSafe(coord: number): IterableIterator<Obj> {
-        for (const obj of this.objs.all()) {
-            if (obj.isValid() && CoordGrid.packZoneCoord(obj.x, obj.z) === coord) {
-                yield obj;
-            }
+    getObjsSafe(coord: number): IterableIterator<Obj> {
+        if (this.objsCount === 0) {
+            return EMPTY_ITER;
         }
+        return new CoordFilterIterator(this.objs.all(), coord, true);
     }
 
     /**
@@ -462,12 +608,11 @@ export default class Zone {
      * Does not guarantee that the objs are currently "visible".
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getObjsUnsafe(coord: number): IterableIterator<Obj> {
-        for (const obj of this.objs.all()) {
-            if (CoordGrid.packZoneCoord(obj.x, obj.z) === coord) {
-                yield obj;
-            }
+    getObjsUnsafe(coord: number): IterableIterator<Obj> {
+        if (this.objsCount === 0) {
+            return EMPTY_ITER;
         }
+        return new CoordFilterIterator(this.objs.all(), coord, false);
     }
 
     /**
@@ -475,34 +620,33 @@ export default class Zone {
      * Does not guarantee that the objs are currently "visible".
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getAllObjsUnsafe(reverse: boolean = false): IterableIterator<Obj> {
-        for (const obj of this.objs.all(reverse)) {
-            yield obj;
+    getAllObjsUnsafe(reverse: boolean = false): IterableIterator<Obj> {
+        if (this.objsCount === 0) {
+            return EMPTY_ITER;
         }
+        return this.objs.all(reverse);
     }
 
     /**
      * Generates all locs that are currently "visible" in this zone.
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getAllLocsSafe(reverse: boolean = false): IterableIterator<Loc> {
-        for (const loc of this.locs.all(reverse)) {
-            if (loc.isValid()) {
-                yield loc;
-            }
+    getAllLocsSafe(reverse: boolean = false): IterableIterator<Loc> {
+        if (this.locsCount === 0) {
+            return EMPTY_ITER;
         }
+        return new ValidFilterIterator(this.locs.all(reverse));
     }
 
     /**
      * Generates locs that are currently "visible" in this zone on the specified coord (tile).
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getLocsSafe(coord: number): IterableIterator<Loc> {
-        for (const loc of this.locs.all()) {
-            if (loc.isValid() && CoordGrid.packZoneCoord(loc.x, loc.z) === coord) {
-                yield loc;
-            }
+    getLocsSafe(coord: number): IterableIterator<Loc> {
+        if (this.locsCount === 0) {
+            return EMPTY_ITER;
         }
+        return new CoordFilterIterator(this.locs.all(), coord, true);
     }
 
     /**
@@ -510,12 +654,11 @@ export default class Zone {
      * Does not guarantee that the locs are currently "visible".
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getLocsUnsafe(coord: number): IterableIterator<Loc> {
-        for (const loc of this.locs.all()) {
-            if (CoordGrid.packZoneCoord(loc.x, loc.z) === coord) {
-                yield loc;
-            }
+    getLocsUnsafe(coord: number): IterableIterator<Loc> {
+        if (this.locsCount === 0) {
+            return EMPTY_ITER;
         }
+        return new CoordFilterIterator(this.locs.all(), coord, false);
     }
 
     /**
@@ -523,10 +666,11 @@ export default class Zone {
      * Does not guarantee that the locs are currently "visible".
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getAllLocsUnsafe(reverse: boolean = false): IterableIterator<Loc> {
-        for (const loc of this.locs.all(reverse)) {
-            yield loc;
+    getAllLocsUnsafe(reverse: boolean = false): IterableIterator<Loc> {
+        if (this.locsCount === 0) {
+            return EMPTY_ITER;
         }
+        return this.locs.all(reverse);
     }
 
     /**
@@ -534,10 +678,11 @@ export default class Zone {
      * Does not guarantee that the npcs are currently "visible".
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getAllNpcsUnsafe(reverse: boolean = false): IterableIterator<Npc> {
-        for (const npc of this.npcs.all(reverse)) {
-            yield npc;
+    getAllNpcsUnsafe(reverse: boolean = false): IterableIterator<Npc> {
+        if (this.npcsCount === 0) {
+            return EMPTY_ITER;
         }
+        return this.npcs.all(reverse);
     }
 
     /**
@@ -545,34 +690,11 @@ export default class Zone {
      * Does not guarantee that the players are currently "visible".
      * "visible" meaning they are active on the server and available to the client.
      */
-    *getAllPlayersUnsafe(reverse: boolean = false): IterableIterator<Player> {
-        for (const player of this.players.all(reverse)) {
-            yield player;
+    getAllPlayersUnsafe(reverse: boolean = false): IterableIterator<Player> {
+        if (this.playersCount === 0) {
+            return EMPTY_ITER;
         }
-    }
-
-    /**
-     * Generates the enclosed (shared) zone events currently queued for this zone.
-     * These are cleared at the end of every game cycle.
-     */
-    private *enclosed(): IterableIterator<ZoneEvent> {
-        for (const event of this.events) {
-            if (event.type === ZoneEventType.ENCLOSED) {
-                yield event;
-            }
-        }
-    }
-
-    /**
-     * Generates the follows zone events currently queued for this zone.
-     * These are cleared at the end of every game cycle.
-     */
-    private *follows(): IterableIterator<ZoneEvent> {
-        for (const event of this.events) {
-            if (event.type === ZoneEventType.FOLLOWS) {
-                yield event;
-            }
-        }
+        return this.players.all(reverse);
     }
 
     /**

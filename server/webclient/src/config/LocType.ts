@@ -18,6 +18,7 @@ export default class LocType {
     static dat: Packet | null = null;
     static recent: (LocType | null)[] | null = null;
     static recentPos: number = 0;
+    static cache: (LocType | undefined)[] | null = null;
     static mc1: LruCache<Model> = new LruCache(500);
     static mc2: LruCache<Model> = new LruCache(30);
     static temp: Model[] = new Array(4);
@@ -73,31 +74,40 @@ export default class LocType {
             offset += idx.g2();
         }
 
-        this.recent = new TypedArray1d(20, null);
-        for (let id: number = 0; id < 20; id++) {
-            this.recent[id] = new LocType();
-        }
+        this.cache = new Array(this.numDefinitions);
+        this.recent = null;
     }
 
     static list(id: number): LocType {
-        if (!this.recent || !this.idx || !this.dat) {
-            throw new Error();
-        }
-
-        for (let i: number = 0; i < 20; i++) {
-            const type: LocType | null = this.recent[i];
-            if (type && type.id === id) {
-                return type;
+        if (this.recent) {
+            for (let i: number = 0; i < this.recent.length; i++) {
+                const type: LocType | null = this.recent[i];
+                if (type && type.id === id) {
+                    return type;
+                }
             }
         }
 
-        this.recentPos = (this.recentPos + 1) % 20;
+        if (!this.idx || !this.dat) {
+            throw new Error();
+        }
 
-        const loc: LocType = this.recent[this.recentPos]!;
+        if (this.cache && id >= 0 && id < this.numDefinitions) {
+            const cached = this.cache[id];
+            if (cached) {
+                return cached;
+            }
+        }
+
+        const loc: LocType = new LocType();
         this.dat.pos = this.idx[id];
         loc.id = id;
         loc.reset();
         loc.decode(this.dat);
+
+        if (this.cache && id >= 0 && id < this.numDefinitions) {
+            this.cache[id] = loc;
+        }
 
         return loc;
     }

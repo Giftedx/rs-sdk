@@ -12,38 +12,109 @@ import Obj from '#/engine/entity/Obj.js';
 import type Player from '#/engine/entity/Player.js';
 import { isLineOfSight, isLineOfWalk } from '#/engine/GameMap.js';
 import World from '#/engine/World.js';
+import type Zone from '#/engine/zone/Zone.js';
 
-abstract class ScriptIterator<T extends Entity> implements IterableIterator<T> {
-    private readonly iterator: IterableIterator<T>;
+const DONE: IteratorResult<never> = { value: undefined as never, done: true };
+
+abstract class ZoneScanIterator<T extends Entity> implements IterableIterator<T> {
     protected readonly tick: number;
+    protected readonly level: number;
+    protected readonly centerX: number;
+    protected readonly centerZ: number;
+    protected readonly radius: number;
+    protected readonly minX: number;
+    protected readonly maxX: number;
+    protected readonly minZ: number;
+    protected readonly maxZ: number;
 
-    protected constructor(tick: number) {
-        this.iterator = this.generator();
+    private xCur: number = 0;
+    private zCur: number = 0;
+    private zoneIter: IterableIterator<T> | null = null;
+    private initialized: boolean = false;
+    private done: boolean = false;
+
+    protected constructor(tick: number, level: number, x: number, z: number, distance: number, singleZone: boolean = false) {
         this.tick = tick;
+        this.level = level;
+        this.centerX = CoordGrid.zone(x);
+        this.centerZ = CoordGrid.zone(z);
+        this.radius = singleZone ? 0 : (1 + distance / 8) | 0;
+        this.maxX = singleZone ? this.centerX : this.centerX + this.radius;
+        this.minX = singleZone ? this.centerX : this.centerX - this.radius;
+        this.maxZ = singleZone ? this.centerZ : this.centerZ + this.radius;
+        this.minZ = singleZone ? this.centerZ : this.centerZ - this.radius;
     }
 
-    protected abstract generator(): IterableIterator<T>;
+    protected abstract get tickError(): string;
+
+    protected canScan(): boolean {
+        return true;
+    }
+
+    protected abstract getZoneIter(zone: Zone): IterableIterator<T> | null;
+
+    protected abstract accept(entity: T): boolean;
 
     [Symbol.iterator](): IterableIterator<T> {
-        return this.iterator;
+        return this;
     }
 
     next(): IteratorResult<T> {
-        return this.iterator.next();
+        if (this.done) {
+            return DONE;
+        }
+        if (!this.initialized) {
+            this.initialized = true;
+            if (!this.canScan()) {
+                this.done = true;
+                return DONE;
+            }
+            this.xCur = this.maxX;
+            this.zCur = this.maxZ;
+        }
+
+        while (true) {
+            while (this.zoneIter === null) {
+                if (this.zCur < this.minZ) {
+                    this.xCur--;
+                    this.zCur = this.maxZ;
+                }
+                if (this.xCur < this.minX) {
+                    this.done = true;
+                    return DONE;
+                }
+                const zone = World.gameMap.getZoneIfPresent(this.xCur << 3, this.zCur << 3, this.level);
+                this.zCur--;
+                if (!zone) {
+                    continue;
+                }
+                const iter = this.getZoneIter(zone);
+                if (iter !== null) {
+                    this.zoneIter = iter;
+                }
+            }
+
+            const step = this.zoneIter.next();
+            if (step.done) {
+                this.zoneIter = null;
+                continue;
+            }
+            if (World.currentTick > this.tick) {
+                throw new Error(this.tickError);
+            }
+            if (this.accept(step.value)) {
+                return step;
+            }
+        }
     }
 }
 
-export class HuntIterator extends ScriptIterator<Entity> {
+export class HuntIterator extends ZoneScanIterator<Entity> {
     // a radius of 1 will loop 9 zones
     // a radius of 2 will loop 25 zones
     // a radius of 3 will loop 49 zones
     private readonly x: number;
     private readonly z: number;
-    private readonly level: number;
-    private readonly minX: number;
-    private readonly maxX: number;
-    private readonly minZ: number;
-    private readonly maxZ: number;
     private readonly distance: number;
     private readonly checkVis: HuntVis;
     private readonly checkType: number;
@@ -51,17 +122,9 @@ export class HuntIterator extends ScriptIterator<Entity> {
     private readonly type: HuntModeType;
 
     constructor(tick: number, level: number, x: number, z: number, distance: number, checkVis: HuntVis, checkType: number, checkCategory: number, type: HuntModeType) {
-        super(tick);
-        const centerX: number = CoordGrid.zone(x);
-        const centerZ: number = CoordGrid.zone(z);
-        const radius: number = (1 + distance / 8) | 0;
+        super(tick, level, x, z, distance);
         this.x = x;
         this.z = z;
-        this.level = level;
-        this.maxX = centerX + radius;
-        this.minX = centerX - radius;
-        this.maxZ = centerZ + radius;
-        this.minZ = centerZ - radius;
         this.distance = distance;
         this.checkVis = checkVis;
         this.checkType = checkType;
@@ -69,339 +132,300 @@ export class HuntIterator extends ScriptIterator<Entity> {
         this.type = type;
     }
 
-    protected *generator(): IterableIterator<Entity> {
-        for (let x: number = this.maxX; x >= this.minX; x--) {
-            const zoneX: number = x << 3;
-            for (let z: number = this.maxZ; z >= this.minZ; z--) {
-                const zoneZ: number = z << 3;
+    protected get tickError(): string {
+        return '[HuntIterator] tried to use an old iterator. Create a new iterator instead.';
+    }
 
-                if (this.type === HuntModeType.PLAYER) {
-                    for (const player of World.gameMap.getZone(zoneX, zoneZ, this.level).getAllPlayersSafe(true)) {
-                        if (World.currentTick > this.tick) {
-                            throw new Error('[HuntIterator] tried to use an old iterator. Create a new iterator instead.');
-                        }
-
-                        if (CoordGrid.distanceToSW({ x: this.x, z: this.z }, player) > this.distance) {
-                            continue;
-                        }
-
-                        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, player.x, player.z, this.x, this.z)) {
-                            continue;
-                        }
-
-                        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, player.x, player.z, this.x, this.z)) {
-                            continue;
-                        }
-
-                        yield player;
-                    }
-                } else if (this.type === HuntModeType.NPC) {
-                    for (const npc of World.gameMap.getZone(zoneX, zoneZ, this.level).getAllNpcsSafe(true)) {
-                        if (World.currentTick > this.tick) {
-                            throw new Error('[HuntIterator] tried to use an old iterator. Create a new iterator instead.');
-                        }
-                        if (this.checkType !== -1 && npc.type !== this.checkType) {
-                            continue;
-                        }
-                        const npcType: NpcType = NpcType.get(npc.type);
-                        if (this.checkCategory !== -1 && npcType.category !== this.checkCategory) {
-                            continue;
-                        }
-                        if (CoordGrid.distanceToSW({ x: this.x, z: this.z }, npc) > this.distance) {
-                            continue;
-                        }
-                        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, this.x, this.z, npc.x, npc.z)) {
-                            continue;
-                        }
-                        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, this.x, this.z, npc.x, npc.z)) {
-                            continue;
-                        }
-                        yield npc;
-                    }
-                } else if (this.type === HuntModeType.OBJ) {
-                    // scripting only cares about dynamic objs??
-                    for (const obj of World.gameMap.getZone(zoneX, zoneZ, this.level).getAllObjsSafe(true)) {
-                        if (World.currentTick > this.tick) {
-                            throw new Error('[HuntIterator] tried to use an old iterator. Create a new iterator instead.');
-                        }
-                        if (this.checkType !== -1 && obj.type !== this.checkType) {
-                            continue;
-                        }
-                        const objType: ObjType = ObjType.get(obj.type);
-                        if (this.checkCategory !== -1 && objType.category !== this.checkCategory) {
-                            continue;
-                        }
-                        if (CoordGrid.distanceToSW({ x: this.x, z: this.z }, obj) > this.distance) {
-                            continue;
-                        }
-                        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, this.x, this.z, obj.x, obj.z)) {
-                            continue;
-                        }
-                        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, this.x, this.z, obj.x, obj.z)) {
-                            continue;
-                        }
-                        yield obj;
-                    }
-                } else if (this.type === HuntModeType.SCENERY) {
-                    for (const loc of World.gameMap.getZone(zoneX, zoneZ, this.level).getAllLocsSafe(true)) {
-                        if (World.currentTick > this.tick) {
-                            throw new Error('[HuntIterator] tried to use an old iterator. Create a new iterator instead.');
-                        }
-                        if (this.checkType !== -1 && loc.type !== this.checkType) {
-                            continue;
-                        }
-                        const locType: LocType = LocType.get(loc.type);
-                        if (this.checkCategory !== -1 && locType.category !== this.checkCategory) {
-                            continue;
-                        }
-                        if (CoordGrid.distanceToSW({ x: this.x, z: this.z }, loc) > this.distance) {
-                            continue;
-                        }
-                        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, this.x, this.z, loc.x, loc.z)) {
-                            continue;
-                        }
-                        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, this.x, this.z, loc.x, loc.z)) {
-                            continue;
-                        }
-                        yield loc;
-                    }
-                }
-            }
+    protected override canScan(): boolean {
+        if (this.type === HuntModeType.PLAYER) {
+            return World.getTotalPlayers() > 0 && World.gameMap.getZoneGrid(this.level).isFlagged(this.centerX, this.centerZ, this.radius);
         }
+        return this.type === HuntModeType.NPC || this.type === HuntModeType.OBJ || this.type === HuntModeType.SCENERY;
+    }
+
+    protected getZoneIter(zone: Zone): IterableIterator<Entity> | null {
+        if (this.type === HuntModeType.PLAYER) {
+            return zone.totalPlayers > 0 ? zone.getAllPlayersSafe(true) : null;
+        }
+        if (this.type === HuntModeType.NPC) {
+            return zone.totalNpcs > 0 ? zone.getAllNpcsSafe(true) : null;
+        }
+        if (this.type === HuntModeType.OBJ) {
+            return zone.totalObjs > 0 ? zone.getAllObjsSafe(true) : null;
+        }
+        if (this.type === HuntModeType.SCENERY) {
+            return zone.totalLocs > 0 ? zone.getAllLocsSafe(true) : null;
+        }
+        return null;
+    }
+
+    protected accept(entity: Entity): boolean {
+        if (this.type === HuntModeType.PLAYER) {
+            if (Math.abs(this.x - entity.x) > this.distance || Math.abs(this.z - entity.z) > this.distance) {
+                return false;
+            }
+            if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, entity.x, entity.z, this.x, this.z)) {
+                return false;
+            }
+            if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, entity.x, entity.z, this.x, this.z)) {
+                return false;
+            }
+            return true;
+        }
+
+        if (this.type === HuntModeType.NPC) {
+            const npc = entity as Npc;
+            if (this.checkType !== -1 && npc.type !== this.checkType) {
+                return false;
+            }
+            if (this.checkCategory !== -1 && NpcType.get(npc.type).category !== this.checkCategory) {
+                return false;
+            }
+        } else if (this.type === HuntModeType.OBJ) {
+            const obj = entity as Obj;
+            if (this.checkType !== -1 && obj.type !== this.checkType) {
+                return false;
+            }
+            if (this.checkCategory !== -1 && ObjType.get(obj.type).category !== this.checkCategory) {
+                return false;
+            }
+        } else if (this.type === HuntModeType.SCENERY) {
+            const loc = entity as Loc;
+            if (this.checkType !== -1 && loc.type !== this.checkType) {
+                return false;
+            }
+            if (this.checkCategory !== -1 && LocType.get(loc.type).category !== this.checkCategory) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+
+        if (Math.abs(this.x - entity.x) > this.distance || Math.abs(this.z - entity.z) > this.distance) {
+            return false;
+        }
+        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, this.x, this.z, entity.x, entity.z)) {
+            return false;
+        }
+        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, this.x, this.z, entity.x, entity.z)) {
+            return false;
+        }
+        return true;
     }
 }
 
-export class PlayerHuntAllCommandIterator extends ScriptIterator<Player> {
+export class PlayerHuntAllCommandIterator extends ZoneScanIterator<Player> {
     private readonly x: number;
     private readonly z: number;
-    private readonly level: number;
-    private readonly minX: number;
-    private readonly maxX: number;
-    private readonly minZ: number;
-    private readonly maxZ: number;
     private readonly distance: number;
     private readonly checkVis: HuntVis;
 
     constructor(tick: number, level: number, x: number, z: number, distance: number, checkVis: HuntVis) {
-        super(tick);
-        const centerX: number = CoordGrid.zone(x);
-        const centerZ: number = CoordGrid.zone(z);
-        const radius: number = (1 + distance / 8) | 0;
+        super(tick, level, x, z, distance);
         this.x = x;
         this.z = z;
-        this.level = level;
-        this.maxX = centerX + radius;
-        this.minX = centerX - radius;
-        this.maxZ = centerZ + radius;
-        this.minZ = centerZ - radius;
         this.distance = distance;
         this.checkVis = checkVis;
     }
 
-    protected *generator(): IterableIterator<Player> {
-        for (let x: number = this.maxX; x >= this.minX; x--) {
-            const zoneX: number = x << 3;
-            for (let z: number = this.maxZ; z >= this.minZ; z--) {
-                const zoneZ: number = z << 3;
+    protected get tickError(): string {
+        return '[HuntIterator] tried to use an old iterator. Create a new iterator instead.';
+    }
 
-                for (const player of World.gameMap.getZone(zoneX, zoneZ, this.level).getAllPlayersSafe(true)) {
-                    if (World.currentTick > this.tick) {
-                        throw new Error('[HuntIterator] tried to use an old iterator. Create a new iterator instead.');
-                    }
+    protected override canScan(): boolean {
+        return World.getTotalPlayers() > 0 && World.gameMap.getZoneGrid(this.level).isFlagged(this.centerX, this.centerZ, this.radius);
+    }
 
-                    if (CoordGrid.distanceToSW({ x: this.x, z: this.z }, player) > this.distance) {
-                        continue;
-                    }
+    protected getZoneIter(zone: Zone): IterableIterator<Player> | null {
+        return zone.totalPlayers > 0 ? zone.getAllPlayersSafe(true) : null;
+    }
 
-                    if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, player.x, player.z, this.x, this.z)) {
-                        continue;
-                    }
-
-                    if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, player.x, player.z, this.x, this.z)) {
-                        continue;
-                    }
-
-                    yield player;
-                }
-            }
+    protected accept(player: Player): boolean {
+        if (Math.abs(this.x - player.x) > this.distance || Math.abs(this.z - player.z) > this.distance) {
+            return false;
         }
+        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, player.x, player.z, this.x, this.z)) {
+            return false;
+        }
+        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, player.x, player.z, this.x, this.z)) {
+            return false;
+        }
+        return true;
     }
 }
 
 /**
  * This iterator powers the `npc_huntall` RuneScript command.
  */
-export class NpcHuntAllCommandIterator extends ScriptIterator<Npc> {
+export class NpcHuntAllCommandIterator extends ZoneScanIterator<Npc> {
     // a radius of 1 will loop 9 zones
     // a radius of 2 will loop 25 zones
     // a radius of 3 will loop 49 zones
     private readonly x: number;
     private readonly z: number;
-    private readonly level: number;
-    private readonly minX: number;
-    private readonly maxX: number;
-    private readonly minZ: number;
-    private readonly maxZ: number;
     private readonly distance: number;
     private readonly checkVis: HuntVis;
 
     constructor(tick: number, level: number, x: number, z: number, distance: number, checkVis: HuntVis) {
-        super(tick);
-        const centerX: number = CoordGrid.zone(x);
-        const centerZ: number = CoordGrid.zone(z);
-        const radius: number = (1 + distance / 8) | 0;
+        super(tick, level, x, z, distance);
         this.x = x;
         this.z = z;
-        this.level = level;
-        this.maxX = centerX + radius;
-        this.minX = centerX - radius;
-        this.maxZ = centerZ + radius;
-        this.minZ = centerZ - radius;
         this.distance = distance;
         this.checkVis = checkVis;
     }
 
-    protected *generator(): IterableIterator<Npc> {
-        for (let x: number = this.maxX; x >= this.minX; x--) {
-            const zoneX: number = x << 3;
-            for (let z: number = this.maxZ; z >= this.minZ; z--) {
-                const zoneZ: number = z << 3;
+    protected get tickError(): string {
+        return '[HuntIterator] tried to use an old iterator. Create a new iterator instead.';
+    }
 
-                for (const npc of World.gameMap.getZone(zoneX, zoneZ, this.level).getAllNpcsSafe(true)) {
-                    if (World.currentTick > this.tick) {
-                        throw new Error('[HuntIterator] tried to use an old iterator. Create a new iterator instead.');
-                    }
-                    const npcType: NpcType = NpcType.get(npc.type);
-                    if (!npcType.op) {
-                        continue;
-                    }
-                    if (!npcType.op[1]) {
-                        continue;
-                    }
-                    if (CoordGrid.distanceToSW({ x: this.x, z: this.z }, npc) > this.distance) {
-                        continue;
-                    }
-                    if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, this.x, this.z, npc.x, npc.z)) {
-                        continue;
-                    }
-                    if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, this.x, this.z, npc.x, npc.z)) {
-                        continue;
-                    }
-                    yield npc;
-                }
-            }
+    protected getZoneIter(zone: Zone): IterableIterator<Npc> | null {
+        return zone.totalNpcs > 0 ? zone.getAllNpcsSafe(true) : null;
+    }
+
+    protected accept(npc: Npc): boolean {
+        const npcType: NpcType = NpcType.get(npc.type);
+        if (!npcType.op || !npcType.op[1]) {
+            return false;
         }
+        if (Math.abs(this.x - npc.x) > this.distance || Math.abs(this.z - npc.z) > this.distance) {
+            return false;
+        }
+        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, this.x, this.z, npc.x, npc.z)) {
+            return false;
+        }
+        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, this.x, this.z, npc.x, npc.z)) {
+            return false;
+        }
+        return true;
     }
 }
 
-export class NpcIterator extends ScriptIterator<Npc> {
-    private readonly level: number;
+export class NpcIterator extends ZoneScanIterator<Npc> {
     private readonly x: number;
     private readonly z: number;
-    private readonly minX: number;
-    private readonly maxX: number;
-    private readonly minZ: number;
-    private readonly maxZ: number;
     private readonly distance: number;
     private readonly checkVis: HuntVis;
     private readonly type: NpcIteratorType;
     private readonly npcType?: NpcType;
 
     constructor(tick: number, level: number, x: number, z: number, distance: number, checkVis: HuntVis, type: NpcIteratorType, npcType?: NpcType) {
-        super(tick);
-        const centerX: number = CoordGrid.zone(x);
-        const centerZ: number = CoordGrid.zone(z);
-        const radius: number = (1 + distance / 8) | 0;
+        super(tick, level, x, z, distance, type === NpcIteratorType.ZONE);
         this.x = x;
         this.z = z;
-        this.level = level;
-        this.maxX = centerX + radius;
-        this.minX = centerX - radius;
-        this.maxZ = centerZ + radius;
-        this.minZ = centerZ - radius;
         this.distance = distance;
         this.checkVis = checkVis;
         this.type = type;
         this.npcType = npcType;
     }
 
-    protected *generator(): IterableIterator<Npc> {
+    protected get tickError(): string {
+        return '[NpcIterator] tried to use an old iterator. Create a new iterator instead.';
+    }
+
+    protected override canScan(): boolean {
+        return this.type === NpcIteratorType.ZONE || this.type === NpcIteratorType.DISTANCE;
+    }
+
+    protected getZoneIter(zone: Zone): IterableIterator<Npc> | null {
+        return zone.totalNpcs > 0 ? zone.getAllNpcsSafe(true) : null;
+    }
+
+    protected accept(npc: Npc): boolean {
         if (this.type === NpcIteratorType.ZONE) {
-            for (const npc of World.gameMap.getZone(this.x, this.z, this.level).getAllNpcsSafe(true)) {
-                if (World.currentTick > this.tick) {
-                    throw new Error('[NpcIterator] tried to use an old iterator. Create a new iterator instead.');
-                }
-                yield npc;
-            }
-        } else if (this.type === NpcIteratorType.DISTANCE) {
-            for (let x: number = this.maxX; x >= this.minX; x--) {
-                const zoneX: number = x << 3;
-                for (let z: number = this.maxZ; z >= this.minZ; z--) {
-                    const zoneZ: number = z << 3;
-                    for (const npc of World.gameMap.getZone(zoneX, zoneZ, this.level).getAllNpcsSafe(true)) {
-                        if (World.currentTick > this.tick) {
-                            throw new Error('[NpcIterator] tried to use an old iterator. Create a new iterator instead.');
-                        }
-                        if (CoordGrid.distanceToSW({ x: this.x, z: this.z }, npc) > this.distance) {
-                            continue;
-                        }
-                        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, this.x, this.z, npc.x, npc.z)) {
-                            continue;
-                        }
-                        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, this.x, this.z, npc.x, npc.z)) {
-                            continue;
-                        }
-                        if (this.npcType && NpcType.get(npc.type) !== this.npcType) {
-                            continue;
-                        }
-                        yield npc;
-                    }
-                }
-            }
+            return true;
         }
+        if (Math.abs(this.x - npc.x) > this.distance || Math.abs(this.z - npc.z) > this.distance) {
+            return false;
+        }
+        if (this.checkVis === HuntVis.LINEOFSIGHT && !isLineOfSight(this.level, this.x, this.z, npc.x, npc.z)) {
+            return false;
+        }
+        if (this.checkVis === HuntVis.LINEOFWALK && !isLineOfWalk(this.level, this.x, this.z, npc.x, npc.z)) {
+            return false;
+        }
+        if (this.npcType && NpcType.get(npc.type) !== this.npcType) {
+            return false;
+        }
+        return true;
     }
 }
 
-export class LocIterator extends ScriptIterator<Loc> {
-    private readonly level: number;
-    private readonly x: number;
-    private readonly z: number;
+abstract class SingleZoneIterator<T extends Entity> implements IterableIterator<T> {
+    protected readonly tick: number;
+    protected readonly level: number;
+    protected readonly x: number;
+    protected readonly z: number;
+    private zoneIter: IterableIterator<T> | null = null;
+    private done: boolean = false;
 
-    constructor(tick: number, level: number, x: number, z: number) {
-        super(tick);
+    protected constructor(tick: number, level: number, x: number, z: number) {
+        this.tick = tick;
         this.level = level;
         this.x = x;
         this.z = z;
     }
 
-    protected *generator(): IterableIterator<Loc> {
-        for (const loc of World.gameMap.getZone(this.x, this.z, this.level).getAllLocsSafe(true)) {
-            if (World.currentTick > this.tick) {
-                throw new Error('[LocIterator] tried to use an old iterator. Create a new iterator instead.');
-            }
-            yield loc;
+    protected abstract get tickError(): string;
+
+    protected abstract getZoneIter(zone: Zone): IterableIterator<T> | null;
+
+    [Symbol.iterator](): IterableIterator<T> {
+        return this;
+    }
+
+    next(): IteratorResult<T> {
+        if (this.done) {
+            return DONE;
         }
+        if (this.zoneIter === null) {
+            const zone = World.gameMap.getZoneIfPresent(this.x, this.z, this.level);
+            if (!zone) {
+                this.done = true;
+                return DONE;
+            }
+            const iter = this.getZoneIter(zone);
+            if (!iter) {
+                this.done = true;
+                return DONE;
+            }
+            this.zoneIter = iter;
+        }
+        const step = this.zoneIter.next();
+        if (step.done) {
+            this.done = true;
+            return DONE;
+        }
+        if (World.currentTick > this.tick) {
+            throw new Error(this.tickError);
+        }
+        return step;
     }
 }
 
-export class ObjIterator extends ScriptIterator<Obj> {
-    private readonly level: number;
-    private readonly x: number;
-    private readonly z: number;
-
+export class LocIterator extends SingleZoneIterator<Loc> {
     constructor(tick: number, level: number, x: number, z: number) {
-        super(tick);
-        this.level = level;
-        this.x = x;
-        this.z = z;
+        super(tick, level, x, z);
     }
 
-    protected *generator(): IterableIterator<Obj> {
-        for (const Obj of World.gameMap.getZone(this.x, this.z, this.level).getAllObjsSafe(true)) {
-            if (World.currentTick > this.tick) {
-                throw new Error('[ObjIterator] tried to use an old iterator. Create a new iterator instead.');
-            }
-            yield Obj;
-        }
+    protected get tickError(): string {
+        return '[LocIterator] tried to use an old iterator. Create a new iterator instead.';
+    }
+
+    protected getZoneIter(zone: Zone): IterableIterator<Loc> | null {
+        return zone.totalLocs > 0 ? zone.getAllLocsSafe(true) : null;
+    }
+}
+
+export class ObjIterator extends SingleZoneIterator<Obj> {
+    constructor(tick: number, level: number, x: number, z: number) {
+        super(tick, level, x, z);
+    }
+
+    protected get tickError(): string {
+        return '[ObjIterator] tried to use an old iterator. Create a new iterator instead.';
+    }
+
+    protected getZoneIter(zone: Zone): IterableIterator<Obj> | null {
+        return zone.totalObjs > 0 ? zone.getAllObjsSafe(true) : null;
     }
 }

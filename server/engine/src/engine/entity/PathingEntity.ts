@@ -15,7 +15,7 @@ import Npc from '#/engine/entity/Npc.js';
 import { NpcMode } from '#/engine/entity/NpcMode.js';
 import Obj from '#/engine/entity/Obj.js';
 import Player from '#/engine/entity/Player.js';
-import { canTravel, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, findPath, findPathToEntity, findPathToLoc, isApproached, isZoneAllocated, reachedEntity, reachedLoc, reachedObj, findNaivePath } from '#/engine/GameMap.js';
+import { canTravel, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, ensureSquareCollision, findPath, findPathToEntity, findPathToLoc, isApproached, isZoneAllocated, moveSquareCollision, reachedEntity, reachedLoc, reachedObj, findNaivePath } from '#/engine/GameMap.js';
 import ServerTriggerType from '#/engine/script/ServerTriggerType.js';
 import World from '#/engine/World.js';
 import NpcType from '#/cache/config/NpcType.js';
@@ -159,18 +159,33 @@ export default abstract class PathingEntity extends Entity {
      * @param previousLevel Their previous recorded level position before movement. This one is important for teleport.
      */
     private refreshZonePresence(previousX: number, previousZ: number, previousLevel: number): void {
+        if (previousX === this.x && previousZ === this.z && previousLevel === this.level) {
+            switch (this.blockWalk) {
+                case BlockWalk.NPC:
+                    ensureSquareCollision(this.width, this.x, this.z, this.level, CollisionFlag.NPC_OCC);
+                    break;
+                case BlockWalk.ALL:
+                    ensureSquareCollision(this.width, this.x, this.z, this.level, CollisionFlag.NPC_OCC | CollisionFlag.BLOCK_NPC_AND_PLAYERS);
+                    break;
+                case BlockWalk.PLAYER:
+                    changeNpcCollision(this.width, previousX, previousZ, previousLevel, false);
+                    changePlayerOccCollision(this.width, previousX, previousZ, previousLevel, false);
+                    changePlayerOccCollision(this.width, this.x, this.z, this.level, true);
+                    break;
+            }
+            this.lastStepX = previousX;
+            this.lastStepZ = previousZ;
+            return;
+        }
+
         // update collision map
         // players and npcs both can change this collision
         switch (this.blockWalk) {
             case BlockWalk.NPC:
-                changeNpcCollision(this.width, previousX, previousZ, previousLevel, false);
-                changeNpcCollision(this.width, this.x, this.z, this.level, true);
+                moveSquareCollision(this.width, previousX, previousZ, previousLevel, this.x, this.z, this.level, CollisionFlag.NPC_OCC);
                 break;
             case BlockWalk.ALL:
-                changeNpcCollision(this.width, previousX, previousZ, previousLevel, false);
-                changeNpcCollision(this.width, this.x, this.z, this.level, true);
-                changeBlockCollision(this.width, previousX, previousZ, previousLevel, false);
-                changeBlockCollision(this.width, this.x, this.z, this.level, true);
+                moveSquareCollision(this.width, previousX, previousZ, previousLevel, this.x, this.z, this.level, CollisionFlag.NPC_OCC | CollisionFlag.BLOCK_NPC_AND_PLAYERS);
                 break;
             case BlockWalk.PLAYER:
                 // player owns PLAYER_OCC; clear both markers on the old tile, set only PLAYER_OCC on the new
@@ -182,7 +197,7 @@ export default abstract class PathingEntity extends Entity {
         this.lastStepX = previousX;
         this.lastStepZ = previousZ;
 
-        if (CoordGrid.zone(previousX) !== CoordGrid.zone(this.x) || CoordGrid.zone(previousZ) !== CoordGrid.zone(this.z) || previousLevel != this.level) {
+        if ((previousX >> 3) !== (this.x >> 3) || (previousZ >> 3) !== (this.z >> 3) || previousLevel != this.level) {
             World.gameMap.getZone(previousX, previousZ, previousLevel).leave(this);
             World.gameMap.getZone(this.x, this.z, this.level).enter(this);
         }
@@ -210,6 +225,7 @@ export default abstract class PathingEntity extends Entity {
         // Clear waypoints if no movement is allowed
         if (collisionStrategy === null || extraFlag === CollisionFlag.NULL) {
             this.waypointIndex = -1;
+            return -1;
         }
 
         // If no waypoints, return
@@ -217,32 +233,48 @@ export default abstract class PathingEntity extends Entity {
             return -1;
         }
 
-        // If we have a valid collision strategy and extra flag, attempt to take step.
-        const delta: [number, number] = this.takeStep();
-
         const srcX = this.x;
         const srcZ = this.z;
+        const wp = this.waypoints[this.waypointIndex];
+        const wpX = (wp >> 14) & 0x3fff;
+        const wpZ = wp & 0x3fff;
+
+        const dx = srcX === wpX ? 0 : srcX > wpX ? -1 : 1;
+        const dz = srcZ === wpZ ? 0 : srcZ > wpZ ? -1 : 1;
+
+        let stepX = 0;
+        let stepZ = 0;
+        if (this.moveStrategy === MoveStrategy.FLY) {
+            stepX = dx;
+            stepZ = dz;
+        } else if (dx !== 0 || dz !== 0) {
+            if (this.width === 1 && canTravel(this.level, srcX, srcZ, dx, dz, 1, extraFlag, collisionStrategy)) {
+                stepX = dx;
+                stepZ = dz;
+            } else if (dx !== 0 && canTravel(this.level, srcX, srcZ, dx, 0, this.width, extraFlag, collisionStrategy)) {
+                stepX = dx;
+            } else if (dz !== 0 && canTravel(this.level, srcX, srcZ, 0, dz, this.width, extraFlag, collisionStrategy)) {
+                stepZ = dz;
+            }
+        }
 
         // Move entity
-        this.x = this.x + delta[0];
-        this.z = this.z + delta[1];
+        this.x = srcX + stepX;
+        this.z = srcZ + stepZ;
 
         // Refresh zone presence if we had a waypoint, even if we didn't move
         this.refreshZonePresence(srcX, srcZ, this.level);
 
         // Update waypoint index if we reached the current waypoint
-        if (this.waypointIndex !== -1) {
-            const coord: CoordGrid = CoordGrid.unpackCoord(this.waypoints[this.waypointIndex]);
-            if (coord.x === this.x && coord.z === this.z) {
-                this.waypointIndex--;
-            }
+        if (wpX === this.x && wpZ === this.z) {
+            this.waypointIndex--;
         }
 
         // If we actually moved, update orientation and steps taken.
-        if (this.x !== srcX || this.z !== srcZ) {
+        if (stepX !== 0 || stepZ !== 0) {
             // Focus the tile in front
-            const focusX: number = this.x + delta[0];
-            const focusZ: number = this.z + delta[1];
+            const focusX: number = this.x + stepX;
+            const focusZ: number = this.z + stepZ;
             this.focus(CoordGrid.fine(focusX, this.width), CoordGrid.fine(focusZ, this.length), false);
             this.stepsTaken++;
             return CoordGrid.face(srcX, srcZ, this.x, this.z);
@@ -322,14 +354,12 @@ export default abstract class PathingEntity extends Entity {
      * Check if the number of tiles moved is > 2, we use Teleport for this PathingEntity.
      */
     validateDistanceWalked() {
-        const distanceCheck =
-            CoordGrid.distanceTo(this, {
-                x: this.lastTickX,
-                z: this.lastTickZ,
-                width: this.width,
-                length: this.length
-            }) > 2;
-        if (distanceCheck) {
+        if (this.x === this.lastTickX && this.z === this.lastTickZ) {
+            return;
+        }
+        const distX = Math.abs(this.x - this.lastTickX) - Math.max(0, this.width - 1);
+        const distZ = Math.abs(this.z - this.lastTickZ) - Math.max(0, this.length - 1);
+        if (distX > 2 || distZ > 2) {
             this.jump = true;
         }
     }
@@ -369,7 +399,7 @@ export default abstract class PathingEntity extends Entity {
      */
     reorientEntity(): void {
         const target: Entity | null = this.target;
-        if (target instanceof PathingEntity) {
+        if (target !== null && target instanceof PathingEntity) {
             this.focus(CoordGrid.fine(target.x, target.width), CoordGrid.fine(target.z, target.length), false);
         }
     }
@@ -381,14 +411,15 @@ export default abstract class PathingEntity extends Entity {
      * target is handled by reorientEntity() before the move, so it's skipped here.
      */
     reorient(): void {
+        if (this.targetX === -1 || this.stepsTaken !== 0) {
+            return;
+        }
         if (this.target instanceof PathingEntity) {
             return;
         }
-        if (this.targetX !== -1 && this.stepsTaken === 0) {
-            this.focus(this.targetX, this.targetZ, true);
-            this.targetX = -1;
-            this.targetZ = -1;
-        }
+        this.focus(this.targetX, this.targetZ, true);
+        this.targetX = -1;
+        this.targetZ = -1;
     }
 
     /**
@@ -513,13 +544,21 @@ export default abstract class PathingEntity extends Entity {
 
     setFaceEntity(): void {
         const oldEntity = this.faceEntity;
-        if (this.target instanceof Player) {
-            const playerSlot: number = this.target.slot + 32768;
+        const target = this.target;
+        if (target === null) {
+            if (oldEntity !== -1) {
+                this.faceEntity = -1;
+                this.masks |= this.entitymask;
+            }
+            return;
+        }
+        if (target instanceof Player) {
+            const playerSlot: number = target.slot + 32768;
             if (this.faceEntity !== playerSlot) {
                 this.faceEntity = playerSlot;
             }
-        } else if (this.target instanceof Npc) {
-            const nid: number = this.target.nid;
+        } else if (target instanceof Npc) {
+            const nid: number = target.nid;
             if (this.faceEntity !== nid) {
                 this.faceEntity = nid;
             }
@@ -628,53 +667,5 @@ export default abstract class PathingEntity extends Entity {
         this.faceSquareZ = -1;
 
         this.setFaceEntity();
-    }
-
-    private takeStep(): [number, number] {
-        // dir -1 means we reached the destination.
-        // dir null means nothing happened
-        if (this.waypointIndex === -1) {
-            // failsafe check
-            return [0, 0];
-        }
-
-        const collisionStrategy: CollisionType | null = this.getCollisionStrategy();
-        const extraFlag: CollisionFlag = this.blockWalkFlag();
-
-        if (collisionStrategy === null) {
-            // failsafe check
-            return [0, 0];
-        }
-
-        const srcX: number = this.x;
-        const srcZ: number = this.z;
-
-        const { x, z } = CoordGrid.unpackCoord(this.waypoints[this.waypointIndex]);
-
-        const dir: number = CoordGrid.face(srcX, srcZ, x, z);
-        const dx: number = CoordGrid.deltaX(dir);
-        const dz: number = CoordGrid.deltaZ(dir);
-
-        // Noclip stuff, I guess. God mode
-        if (this.moveStrategy === MoveStrategy.FLY) {
-            return [dx, dz];
-        }
-
-        // Move diagonal
-        if (this.width === 1 && canTravel(this.level, this.x, this.z, dx, dz, this.width, extraFlag, collisionStrategy)) {
-            return [dx, dz];
-        }
-
-        // Move E/W
-        if (dx != 0 && canTravel(this.level, this.x, this.z, dx, 0, this.width, extraFlag, collisionStrategy)) {
-            return [dx, 0];
-        }
-
-        // Move N/S
-        if (dz != 0 && canTravel(this.level, this.x, this.z, 0, dz, this.width, extraFlag, collisionStrategy)) {
-            return [0, dz];
-        }
-        // https://x.com/JagexAsh/status/1727609489954664502
-        return [0, 0];
     }
 }

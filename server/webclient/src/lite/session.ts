@@ -33,6 +33,15 @@ const KEEPALIVE_CYCLES = 50;
  */
 const IDLE_CYCLES = 3000; // ~60s, i.e. ~200 missed server ticks
 
+export async function pumpSessionEnd(client: Pick<LiteClient, 'isLoggedOut' | 'isInGame' | 'pumpPackets'>): Promise<'logged-out' | 'disconnected' | null> {
+    if (client.isLoggedOut()) return 'logged-out';
+    // Remote close preserves queued bytes. Drain the final LOGOUT before deciding
+    // this was an unacknowledged disconnect; a close alone still cannot prove logout.
+    await client.pumpPackets();
+    if (client.isLoggedOut()) return 'logged-out';
+    return client.isInGame() ? null : 'disconnected';
+}
+
 export interface SessionOptions {
     /** Spread remote fleet starts over 5s by default; 0 disables the delay. */
     loginJitterMs?: number;
@@ -174,17 +183,12 @@ export async function startSession(opts: SessionOptions): Promise<LiteSession> {
         let end: SessionEnd = { reason: 'stopped' };
 
         while (running) {
-            if (client.isLoggedOut()) {
-                end = { reason: 'logged-out' };
-                break;
-            }
-            if (!client.isInGame()) {
-                end = { reason: 'disconnected' };
-                break;
-            }
-
             try {
-                await client.pumpPackets();
+                const reason = await pumpSessionEnd(client);
+                if (reason) {
+                    end = { reason };
+                    break;
+                }
 
                 if (++cycles % KEEPALIVE_CYCLES === 0) {
                     client.writeOpcode(ClientProt.NO_TIMEOUT);

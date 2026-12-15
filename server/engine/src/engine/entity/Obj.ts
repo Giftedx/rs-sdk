@@ -12,6 +12,7 @@ export default class Obj extends NonPathingEntity {
     // constructor properties
     type: number;
     count: number;
+    readonly baseCount: number;
 
     // runtime
     receiver64: bigint = Obj.NO_RECEIVER;
@@ -22,6 +23,7 @@ export default class Obj extends NonPathingEntity {
         super(level, x, z, 1, 1, lifecycle);
         this.type = type;
         this.count = count;
+        this.baseCount = count;
     }
 
     turn() {

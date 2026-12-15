@@ -52,6 +52,7 @@ export class Inventory {
     readonly items: (Item | null)[];
 
     update = false;
+    needsRestock = true;
     readonly dirtySlots: Set<number> = new Set();
 
     constructor(type: number, capacity: number, stackType = Inventory.NORMAL_STACK) {

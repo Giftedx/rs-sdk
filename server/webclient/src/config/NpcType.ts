@@ -14,6 +14,7 @@ export default class NpcType {
     static dat: Packet | null = null;
     static recent: (NpcType | null)[] | null = null;
     static recentPos: number = 0;
+    static cache: (NpcType | undefined)[] | null = null;
     static modelCache: LruCache<Model> = new LruCache(30);
 
     id: number = -1;
@@ -54,30 +55,39 @@ export default class NpcType {
             offset += idx.g2();
         }
 
-        this.recent = new TypedArray1d(20, null);
-        for (let id: number = 0; id < 20; id++) {
-            this.recent[id] = new NpcType();
-        }
+        this.cache = new Array(this.numDefinitions);
+        this.recent = null;
     }
 
     static list(id: number): NpcType {
-        if (!this.recent || !this.idx || !this.dat) {
-            throw new Error();
-        }
-
-        for (let i: number = 0; i < 20; i++) {
-            const type: NpcType | null = this.recent[i];
-            if (type && type.id === id) {
-                return type;
+        if (this.recent) {
+            for (let i: number = 0; i < this.recent.length; i++) {
+                const type: NpcType | null = this.recent[i];
+                if (type && type.id === id) {
+                    return type;
+                }
             }
         }
 
-        this.recentPos = (this.recentPos + 1) % 20;
+        if (!this.idx || !this.dat) {
+            throw new Error();
+        }
 
-        const npc: NpcType = (this.recent[this.recentPos] = new NpcType());
+        if (this.cache && id >= 0 && id < this.numDefinitions) {
+            const cached = this.cache[id];
+            if (cached) {
+                return cached;
+            }
+        }
+
+        const npc: NpcType = new NpcType();
         this.dat.pos = this.idx[id];
         npc.id = id;
         npc.decode(this.dat);
+
+        if (this.cache && id >= 0 && id < this.numDefinitions) {
+            this.cache[id] = npc;
+        }
 
         return npc;
     }

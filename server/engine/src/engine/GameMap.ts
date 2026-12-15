@@ -2,7 +2,7 @@ import fs from 'fs';
 
 import { unzipSync } from 'fflate';
 
-import rsmod, { CollisionFlag, CollisionType, LocAngle, LocLayer } from '#/engine/routefinder/index.js';
+import rsmod, { CollisionFlag, CollisionType, LocAngle, LocLayer, canTravelStep } from '#/engine/routefinder/index.js';
 
 import LocType from '#/cache/config/LocType.js';
 import NpcType from '#/cache/config/NpcType.js';
@@ -48,6 +48,20 @@ export default class GameMap {
         this.freemap = new Set();
     }
 
+    private static cachedMultiCsv: string[] | null = null;
+    private static cachedFreeCsv: string[] | null = null;
+    private static cachedMapZip: { entries: Record<string, Uint8Array>; maps: Array<[number, number]> } | null = null;
+
+    trackDirtyZones: boolean = false;
+    private readonly dirtyZones: Set<Zone> = new Set();
+    private staticNpcTemplates: Array<{ level: number; x: number; z: number; size: number; id: number; blockwalk: number }> | null = null;
+
+    markZoneDirty(zone: Zone): void {
+        if (this.trackDirtyZones) {
+            this.dirtyZones.add(zone);
+        }
+    }
+
     init(): void {
         if (!fs.existsSync(`${Environment.build.srcDir}/maps`)) {
             return;
@@ -55,27 +69,54 @@ export default class GameMap {
 
         printDebug('Loading game map');
 
-        if (fs.existsSync(`${Environment.build.srcDir}/maps/multiway.csv`)) {
-            this.loadCsvMap(this.multimap, fs.readFileSync(`${Environment.build.srcDir}/maps/multiway.csv`, 'ascii').split(/\r?\n/));
+        const warmCache = Boolean(process.env.PRACTICE_SAVE_PORT);
+        if (warmCache) {
+            this.staticNpcTemplates = [];
+        }
+        const multiPath = `${Environment.build.srcDir}/maps/multiway.csv`;
+        if (GameMap.cachedMultiCsv !== null) {
+            this.loadCsvMap(this.multimap, GameMap.cachedMultiCsv);
+        } else if (fs.existsSync(multiPath)) {
+            const lines = fs.readFileSync(multiPath, 'ascii').split(/\r?\n/);
+            if (warmCache) GameMap.cachedMultiCsv = lines;
+            this.loadCsvMap(this.multimap, lines);
         }
 
-        if (fs.existsSync(`${Environment.build.srcDir}/maps/free2play.csv`)) {
-            this.loadCsvMap(this.freemap, fs.readFileSync(`${Environment.build.srcDir}/maps/free2play.csv`, 'ascii').split(/\r?\n/));
+        const freePath = `${Environment.build.srcDir}/maps/free2play.csv`;
+        if (GameMap.cachedFreeCsv !== null) {
+            this.loadCsvMap(this.freemap, GameMap.cachedFreeCsv);
+        } else if (fs.existsSync(freePath)) {
+            const lines = fs.readFileSync(freePath, 'ascii').split(/\r?\n/);
+            if (warmCache) GameMap.cachedFreeCsv = lines;
+            this.loadCsvMap(this.freemap, lines);
         }
 
+        const lands: Int8Array = new Int8Array(GameMap.MAPSQUARE);
+        const emptyBytes = new Uint8Array(0);
         const zipPath = 'data/pack/.cache/maps-server.zip';
-        if (fs.existsSync(zipPath)) {
-            const mapEntries = unzipSync(fs.readFileSync(zipPath));
-            const maps: string[] = Object.keys(mapEntries).filter(name => name[0] === 'm');
+        if (GameMap.cachedMapZip !== null || fs.existsSync(zipPath)) {
+            let mapZip = GameMap.cachedMapZip;
+            if (!mapZip) {
+                const entries = unzipSync(fs.readFileSync(zipPath));
+                const maps: Array<[number, number]> = [];
+                for (const name of Object.keys(entries)) {
+                    if (name[0] !== 'm') continue;
+                    const sep = name.indexOf('_');
+                    maps.push([Number(name.slice(1, sep)), Number(name.slice(sep + 1))]);
+                }
+                mapZip = { entries, maps };
+                if (warmCache) GameMap.cachedMapZip = mapZip;
+            }
+            const { entries: mapEntries, maps } = mapZip;
             for (let index: number = 0; index < maps.length; index++) {
-                const [mx, mz] = maps[index].substring(1).split('_').map(Number);
+                const [mx, mz] = maps[index];
                 const mapsquareX: number = mx << 6;
                 const mapsquareZ: number = mz << 6;
 
-                this.loadNpcs(new Packet(mapEntries[`n${mx}_${mz}`] ?? new Uint8Array()), mapsquareX, mapsquareZ);
-                this.loadObjs(new Packet(mapEntries[`o${mx}_${mz}`] ?? new Uint8Array()), mapsquareX, mapsquareZ);
+                this.loadNpcs(new Packet(mapEntries[`n${mx}_${mz}`] ?? emptyBytes), mapsquareX, mapsquareZ);
+                this.loadObjs(new Packet(mapEntries[`o${mx}_${mz}`] ?? emptyBytes), mapsquareX, mapsquareZ);
                 // collision
-                const lands: Int8Array = new Int8Array(GameMap.MAPSQUARE); // 4 * 64 * 64 size is guaranteed for lands
+                lands.fill(0);
                 this.loadGround(lands, new Packet(mapEntries[`m${mx}_${mz}`]), mapsquareX, mapsquareZ);
                 this.loadLocations(lands, new Packet(mapEntries[`l${mx}_${mz}`]), mapsquareX, mapsquareZ);
             }
@@ -90,13 +131,41 @@ export default class GameMap {
                 this.loadNpcs(Packet.load(`${path}n${mx}_${mz}`), mapsquareX, mapsquareZ);
                 this.loadObjs(Packet.load(`${path}o${mx}_${mz}`), mapsquareX, mapsquareZ);
                 // collision
-                const lands: Int8Array = new Int8Array(GameMap.MAPSQUARE); // 4 * 64 * 64 size is guaranteed for lands
+                lands.fill(0);
                 this.loadGround(lands, Packet.load(`${path}m${mx}_${mz}`), mapsquareX, mapsquareZ);
                 this.loadLocations(lands, Packet.load(`${path}l${mx}_${mz}`), mapsquareX, mapsquareZ);
             }
         }
 
+        if (warmCache) {
+            rsmod.collisionFlags.freezeBaseline();
+            this.dirtyZones.clear();
+            this.trackDirtyZones = true;
+        }
+
         printDebug(`${World.getTotalNpcs()}/${Environment.runtime.maxNpcs} static NPCs added`);
+    }
+
+    fastReset(): boolean {
+        const templates = this.staticNpcTemplates;
+        if (!templates || !rsmod.collisionFlags.restoreBaseline()) {
+            return false;
+        }
+        this.trackDirtyZones = false;
+        try {
+            for (const zone of this.dirtyZones) {
+                zone.restoreBaseline();
+            }
+            this.dirtyZones.clear();
+            for (let i = 0; i < templates.length; i++) {
+                const t = templates[i];
+                const npc: Npc = new Npc(t.level, t.x, t.z, t.size, t.size, EntityLifeCycle.RESPAWN, World.getNextNid(), t.id, t.blockwalk);
+                World.addNpc(npc, -1);
+            }
+        } finally {
+            this.trackDirtyZones = true;
+        }
+        return true;
     }
 
     isMulti(coord: number): boolean {
@@ -110,6 +179,10 @@ export default class GameMap {
 
     getZone(x: number, z: number, level: number): Zone {
         return this.zonemap.zone(x, z, level);
+    }
+
+    getZoneIfPresent(x: number, z: number, level: number): Zone | undefined {
+        return this.zonemap.zoneIfPresent(x, z, level);
     }
 
     getZoneIndex(zoneIndex: number): Zone {
@@ -151,6 +224,9 @@ export default class GameMap {
                 }
                 if ((npcType.members && this.members) || !npcType.members) {
                     const size: number = npcType.size;
+                    if (this.staticNpcTemplates !== null) {
+                        this.staticNpcTemplates.push({ level, x: absoluteX, z: absoluteZ, size, id: npcType.id, blockwalk: npcType.blockwalk });
+                    }
                     const npc: Npc = new Npc(level, absoluteX, absoluteZ, size, size, EntityLifeCycle.RESPAWN, World.getNextNid(), npcType.id, npcType.blockwalk);
                     World.addNpc(npc, -1);
                 }
@@ -416,6 +492,14 @@ export function changePlayerOccCollision(size: number, x: number, z: number, lev
     rsmod.changePlayerOcc(x, z, level, size, add);
 }
 
+export function moveSquareCollision(size: number, oldX: number, oldZ: number, oldLevel: number, newX: number, newZ: number, newLevel: number, mask: number): void {
+    rsmod.collisionFlags.moveSquare(oldX, oldZ, oldLevel, newX, newZ, newLevel, size, mask);
+}
+
+export function ensureSquareCollision(size: number, x: number, z: number, level: number, mask: number): void {
+    rsmod.collisionFlags.ensureSquare(x, z, level, size, mask);
+}
+
 /**
  * Change collision at a specified Position for roofs.
  * @param x The x pos.
@@ -459,7 +543,7 @@ export function canTravel(level: number, x: number, z: number, offsetX: number, 
     if (!Environment.node.members && !World.gameMap.isFreeToPlay(x + offsetX, z + offsetZ)) {
         return false;
     }
-    return rsmod.canTravel(level, x, z, offsetX, offsetZ, size, extraFlag, collision);
+    return canTravelStep(rsmod.collisionFlags, level, x, z, offsetX, offsetZ, size, extraFlag, collision);
 }
 
 export function isMapBlocked(x: number, z: number, level: number): boolean {

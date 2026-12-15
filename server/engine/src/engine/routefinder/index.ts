@@ -7,7 +7,7 @@ import PathFinder from '#/engine/routefinder/PathFinder.js';
 import ReachStrategy from '#/engine/routefinder/ReachStrategy.js';
 import { CollisionFlag, CollisionType, LocAngle, LocLayer, LocShape, locShapeLayer } from '#/engine/routefinder/flags.js';
 
-export { CollisionFlag, CollisionType, LocAngle, LocLayer, LocShape, locShapeLayer };
+export { CollisionFlag, CollisionType, LocAngle, LocLayer, LocShape, locShapeLayer, canTravelStep };
 
 export class RouteFinder {
     readonly collisionFlags = new CollisionEngine();

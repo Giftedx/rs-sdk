@@ -39,6 +39,7 @@ import WordEnc from '#/cache/wordenc/WordEnc.js';
 import { BlockWalk } from '#/engine/entity/BlockWalk.js';
 import { EntityLifeCycle } from '#/engine/entity/EntityLifeCycle.js';
 import { NpcList } from '#/engine/entity/EntityList.js';
+import { MoveSpeed } from '#/engine/entity/MoveSpeed.js';
 import { PlayerTimerType } from '#/engine/entity/EntityTimer.js';
 import { HuntModeType } from '#/engine/entity/hunt/HuntModeType.js';
 import Loc from '#/engine/entity/Loc.js';
@@ -72,6 +73,9 @@ import UpdateFriendList from '#/network/game/server/model/UpdateFriendList.js';
 import UpdateIgnoreList from '#/network/game/server/model/UpdateIgnoreList.js';
 import UpdateRebootTimer from '#/network/game/server/model/UpdateRebootTimer.js';
 import ClientSocket from '#/server/ClientSocket.js';
+import NullClientSocket from '#/server/NullClientSocket.js';
+import { simSeed, simSeedAnchor, simReseed, simRandDraws, simActionFlush } from '#/simseed.js';
+import JavaRandom from '#/util/JavaRandom.js';
 import { FriendsServerOpcodes } from '#/server/friend/FriendServer.js';
 import { FriendThreadMessage } from '#/server/friend/FriendThread.js';
 import { LoggerEventType } from '#/server/logger/LoggerEventType.js';
@@ -113,6 +117,21 @@ type LogoutRequest = {
     save: Uint8Array;
     lastAttempt: number;
 };
+
+// Lockstep sim (SIM_LOCKSTEP=1, a local practice engine only): no wall clock. See simAwaitAcks.
+// Adapted from TestingPurposes/rs-stun-toolkit World.ts (MIT).
+const SIM_LOCKSTEP = process.env.SIM_LOCKSTEP === '1';
+const SIM_ACK_MS = Number(process.env.SIM_ACK_MS ?? 200); // longest wait for a silent client before the tick runs anyway
+const SIM_LOGIN_MS = Number(process.env.SIM_LOGIN_MS ?? 300); // longest hold while the login thread works
+const SIM_IDLE_MS = Number(process.env.SIM_IDLE_MS ?? 100); // tick length while no client is connected
+// SIM_DET=1: no tick runs while no client is connected and no login or logout is in flight, so the world a login
+// meets does not depend on how long the bot process took to start.
+const SIM_DET = SIM_LOCKSTEP && process.env.SIM_DET === '1';
+// SIM_NPC_NEAR=<tiles> (lockstep only): an npc takes its turn only within about that many tiles of a player. The
+// turns of every npc of the world are a third of a tick with a few players in one place.
+const SIM_NPC_NEAR = SIM_LOCKSTEP ? Number(process.env.SIM_NPC_NEAR ?? 0) : 0;
+// SIM_STAT_FILE: the lockstep gate appends one line per 25 ticks there (mean wait and its cause).
+const simStatLine = (line: string) => { if (process.env.SIM_STAT_FILE) fs.appendFileSync(process.env.SIM_STAT_FILE, line + '\n'); };
 
 class World {
     private loginThread = new Worker(new URL('../server/login/LoginThread.ts', import.meta.url));
@@ -381,9 +400,90 @@ class World {
 
     // ----
 
+    // Lockstep sim: the next cycle runs as soon as every connected client has sent bytes after this tick went out
+    // (a lockstep bot sends NO_TIMEOUT once it has acted on the tick), or after SIM_ACK_MS. Same scripts and order
+    // of operations as a wall-clock engine; ticks run as fast as the bots answer.
+    private simTickSentAt = 0;
+    private simGen = 0;
+    private simWake: (() => void) | null = null;
+    private simLate = 0;
+    private simStat = { ticks: 0, waitMs: 0, ackTicks: 0, ioTicks: 0, idleTicks: 0, cycleMs: 0 };
+    simAnchorTick = 0; // SIM_SEED counts ticks from the last login whose name matches SIM_SEED_ANCHOR
+    private simAwaitAcks(): void {
+        WSClientSocket.endBatch(); // the packets written after processClientsOut() (cleanup, logout) go out before the wait
+        this.simTickSentAt = performance.now();
+        const deadline = this.simTickSentAt + SIM_ACK_MS;
+        const gen = ++this.simGen;
+        let queued = false, sawWaiting = false, sawIo = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        if (ClientSocket.simOnRecv === null) ClientSocket.simOnRecv = () => this.simWake?.();
+        const wake = () => { if (!queued) { queued = true; setImmediate(poll); } };
+        const poll = () => {
+            queued = false;
+            if (gen !== this.simGen) return; // left over from an earlier tick
+            const now = performance.now();
+            let waiting = false, clients = 0;
+            for (const player of this.players) {
+                if (!player) continue;
+                const client = (player as { client?: ClientSocket }).client;
+                if (!client || client instanceof NullClientSocket) continue;
+                clients++;
+                if (client.lastRecvAt < this.simTickSentAt) waiting = true;
+            }
+            // Logins and logouts run on the login thread in wall-clock time: hold the tick while one is in flight.
+            const io = this.loginRequests.size > 0 || this.logoutRequests.size > 0;
+            const pendingNew = this.newPlayers.size > 0;
+            const stopping = this.shutdownTick !== -1;
+            if (!clients && !io && !pendingNew && !stopping && (SIM_DET || now < this.simTickSentAt + SIM_IDLE_MS)) { setTimeout(poll, 5); return; }
+            const limit = io ? Math.max(deadline, this.simTickSentAt + SIM_LOGIN_MS) : deadline;
+            if (waiting) sawWaiting = true;
+            if (io) sawIo = true;
+            if ((!waiting && !io) || now >= limit) {
+                const st = this.simStat;
+                st.ticks++; st.waitMs += now - this.simTickSentAt; if (sawWaiting) st.ackTicks++; if (sawIo) st.ioTicks++; if (!clients) st.idleTicks++;
+                if (st.ticks >= 25) { simStatLine(`[sim] tick ${this.currentTick}: last ${st.ticks} ticks waited ${(st.waitMs / st.ticks).toFixed(1)} ms each (${st.ackTicks} for an ack, ${st.ioTicks} for login or logout, ${st.idleTicks} with no client)`); this.simStat = { ticks: 0, waitMs: 0, ackTicks: 0, ioTicks: 0, idleTicks: 0, cycleMs: 0 }; }
+                if (waiting && ++this.simLate % 100 === 1) simStatLine(`[sim] tick ${this.currentTick}: ${this.simLate} ticks ran on the ${SIM_ACK_MS} ms deadline without every ack`);
+                this.simWake = null;
+                if (timer !== null) { clearTimeout(timer); timer = null; }
+                this.simGen++;
+                this.nextTick = Date.now();
+                this.cycle();
+                return;
+            }
+            if (io) { setTimeout(poll, 1); return; } // a login thread reply is not a socket read
+            this.simWake = wake;
+            if (timer === null) timer = setTimeout(() => { timer = null; poll(); }, Math.max(1, Math.min(5, limit - now)));
+        };
+        setImmediate(poll);
+    }
+
+    // SIM_TRACE_FILE: one line per tick with a hash of every player's and npc's tile, the counts, and the Math.random
+    // draws of the previous tick. Two same-seed runs compared line by line show the first tick where the worlds part.
+    private simTraceDraws = 0;
+    private simTraceLines: string[] = [];
+    private simTrace(): void {
+        let ph = 0, nh = 0, np = 0, nn = 0;
+        for (const p of this.players) {
+            if (!p) continue;
+            np++;
+            ph = (Math.imul(ph ^ ((p.x << 16) | (p.z << 2) | p.level), 0x9e3779b1) + p.slot) >>> 0;
+        }
+        this.npcs.forEachActive(n => {
+            nn++;
+            nh = (Math.imul(nh ^ ((n.x << 16) | (n.z << 2) | n.level), 0x85ebca6b) + n.nid) >>> 0;
+        });
+        const draws = simRandDraws - this.simTraceDraws;
+        this.simTraceDraws = simRandDraws;
+        this.simTraceLines.push(`n=${this.currentTick - this.simAnchorTick} t=${this.currentTick} ph=${ph.toString(16)} nh=${nh.toString(16)} np=${np} nn=${nn} r=${draws} io=${this.loginRequests.size}/${this.logoutRequests.size} late=${this.simLate}`);
+        if (this.simTraceLines.length >= 50 || !np) { fs.appendFileSync(process.env.SIM_TRACE_FILE!, this.simTraceLines.join('\n') + '\n'); this.simTraceLines = []; }
+    }
+
     cycle(): void {
         try {
             const start: number = Date.now();
+            if (SIM_LOCKSTEP && process.env.SIM_TRACE_FILE) this.simTrace();
+            simActionFlush();
+            if (simSeed !== null) JavaRandom.setSeed(simReseed(this.currentTick - this.simAnchorTick));
             // rs-sdk: cap catch-up at 2 ticks of backlog. Sustained overload (many bots)
             // otherwise makes the world sprint at max speed until the full backlog replays.
             this.nextTick = Math.max(this.nextTick, start - this.tickRate * 2);
@@ -590,7 +690,8 @@ class World {
 
             // ----
 
-            setTimeout(this.cycle.bind(this), Math.max(0, this.tickRate - (Date.now() - start) - drift));
+            if (SIM_LOCKSTEP) this.simAwaitAcks();
+            else setTimeout(this.cycle.bind(this), Math.max(0, this.tickRate - (Date.now() - start) - drift));
         } catch (err) {
             if (err instanceof Error) {
                 printError('eep eep cabbage! An unhandled error occurred during the cycle: ' + err.message);
@@ -667,16 +768,13 @@ class World {
 
         // - npc hunt players if not busy
         if (this.getTotalPlayers() > 0) {
-            for (const npc of this.npcs) {
-                // Check if npc is alive
-                if (npc.isActive) {
-                    // Hunts will process even if the npc is delayed during this portion
-                    if (npc.huntMode !== -1 && rsbuf.getNpcObservers(npc.nid) > 0) {
-                        const hunt = HuntType.get(npc.huntMode);
-
-                        if (hunt && hunt.type === HuntModeType.PLAYER) {
-                            npc.huntAll(hunt);
-                        }
+            const observed = rsbuf.getObservedNpcIds();
+            for (let i = 0; i < observed.length; i++) {
+                const npc = this.npcs.get(observed[i]);
+                if (npc && npc.isActive && npc.huntMode !== -1 && rsbuf.getNpcObservers(npc.nid) > 0) {
+                    const hunt = HuntType.get(npc.huntMode);
+                    if (hunt && hunt.type === HuntModeType.PLAYER) {
+                        npc.huntAll(hunt);
                     }
                 }
             }
@@ -755,12 +853,50 @@ class World {
     // - modes
     private processNpcs(): void {
         const start: number = Date.now();
-        for (const npc of this.npcs) {
-            try {
-                npc.turn();
-            } catch (err) {
-                console.error(err);
-                this.removeNpc(npc, 0);
+        // Cells of SIM_NPC_NEAR tiles: an npc in the cell of a player or in a cell next to it takes its turn.
+        let near: Set<number> | null = null;
+        if (SIM_NPC_NEAR > 0) {
+            near = new Set();
+            for (const player of this.players) {
+                if (!player) continue;
+                const cx = Math.floor(player.x / SIM_NPC_NEAR), cz = Math.floor(player.z / SIM_NPC_NEAR);
+                for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) near.add((cx + dx) * 65536 + cz + dz);
+            }
+        }
+        const cache = this.npcs.prepareActiveCache();
+        const v = this.npcs.getActiveVersion();
+        const cachedIds = this.npcs.getActiveIds();
+        for (let i = 0; i < cache.length; i++) {
+            const npc = cache[i];
+            if (!near || near.has(Math.floor(npc.x / SIM_NPC_NEAR) * 65536 + Math.floor(npc.z / SIM_NPC_NEAR))) {
+                try {
+                    npc.turn();
+                } catch (err) {
+                    console.error(err);
+                    this.removeNpc(npc, 0);
+                }
+            }
+            if (this.npcs.getActiveVersion() !== v) {
+                const ids = this.npcs.getSlotIds();
+                for (let id = cachedIds[i] + 1; id < ids.length; id++) {
+                    const index = ids[id];
+                    if (index === -1) {
+                        continue;
+                    }
+                    const remaining = this.npcs[index];
+                    if (typeof remaining === 'undefined') {
+                        continue;
+                    }
+                    if (!near || near.has(Math.floor(remaining.x / SIM_NPC_NEAR) * 65536 + Math.floor(remaining.z / SIM_NPC_NEAR))) {
+                        try {
+                            remaining.turn();
+                        } catch (err) {
+                            console.error(err);
+                            this.removeNpc(remaining, 0);
+                        }
+                    }
+                }
+                break;
             }
         }
         this.cycleStats[WorldStat.NPC] = Date.now() - start;
@@ -1291,7 +1427,37 @@ class World {
             );
         }
 
-        for (const npc of this.npcs) {
+        const npcInfoCache = this.npcs.prepareActiveCache();
+        for (let i = 0; i < npcInfoCache.length; i++) {
+            const npc = npcInfoCache[i];
+            const packed = ((npc.z & 0x3fff) | ((npc.x & 0x3fff) << 14) | ((npc.level & 0x3) << 28)) >>> 0;
+            if (
+                npc.masks === 0 &&
+                !npc.tele &&
+                !npc.jump &&
+                npc.runDir === -1 &&
+                npc.walkDir === -1 &&
+                npc.hitmarkDamage === -1 &&
+                npc.hitmark2Damage === -1 &&
+                npc.animId === -1 &&
+                npc.spotanimId === -1 &&
+                npc.faceSquareX === -1 &&
+                npc.sayMessage === null &&
+                packed === npc._syncPacked &&
+                npc.type === npc._syncType &&
+                npc.isActive === npc._syncActive &&
+                npc.faceEntity === npc._syncFaceEntity &&
+                npc.faceAngleX === npc._syncAngleX &&
+                npc.faceAngleZ === npc._syncAngleZ
+            ) {
+                continue;
+            }
+            npc._syncPacked = packed;
+            npc._syncType = npc.type;
+            npc._syncActive = npc.isActive;
+            npc._syncFaceEntity = npc.faceEntity;
+            npc._syncAngleX = npc.faceAngleX;
+            npc._syncAngleZ = npc.faceAngleZ;
             // facing (reorientEntity/reorient) runs in Npc.turn(), not here.
             rsbuf.computeNpc(
                 npc.x,
@@ -1406,46 +1572,98 @@ class World {
         }
 
         // - reset npcs
-        for (const npc of this.npcs) {
-            npc.resetEntity(false);
+        const npcCleanupCache = this.npcs.prepareActiveCache();
+        for (let i = 0; i < npcCleanupCache.length; i++) {
+            const npc = npcCleanupCache[i];
+            if (
+                npc.masks !== 0 ||
+                npc.tele ||
+                npc.jump ||
+                npc.walkDir !== -1 ||
+                npc.runDir !== -1 ||
+                npc.stepsTaken !== 0 ||
+                npc.interacted ||
+                npc.apRangeCalled ||
+                npc.lastTickX !== npc.x ||
+                npc.lastTickZ !== npc.z ||
+                npc.lastLevel !== npc.level ||
+                npc.target !== null ||
+                npc.faceEntity !== -1 ||
+                npc.animId !== -1 ||
+                npc.spotanimId !== -1 ||
+                npc.sayMessage !== null ||
+                npc.hitmarkDamage !== -1 ||
+                npc.hitmark2Damage !== -1 ||
+                npc.hitmarkSlot !== 0 ||
+                npc.faceSquareX !== -1 ||
+                npc.exactStartX !== -1 ||
+                npc.moveSpeed !== MoveSpeed.WALK
+            ) {
+                npc.resetEntity(false);
+            }
         }
 
         // - reset invs (world)
         for (const inv of this.invs) {
-            inv.resetTracking();
+            if (inv.update) {
+                inv.resetTracking();
+                inv.needsRestock = true;
+            }
+            if (!inv.needsRestock) {
+                continue;
+            }
 
             // Increase or Decrease shop stock
             const invType = InvType.get(inv.type);
 
             if (!invType.restock || !invType.stockcount || !invType.stockrate) {
+                inv.needsRestock = false;
                 continue;
             }
 
+            let offStock = false;
             for (let index: number = 0; index < inv.items.length; index++) {
                 const item = inv.items[index];
                 if (!item) {
                     continue;
                 }
+                const target = invType.stockcount[index];
                 // Item stock is under min
-                if (item.count < invType.stockcount[index] && tick % invType.stockrate[index] === 0) {
-                    inv.add(item.id, 1, index);
-                    inv.update = true;
+                if (item.count < target) {
+                    if (tick % invType.stockrate[index] === 0) {
+                        inv.add(item.id, 1, index);
+                        inv.update = true;
+                    }
+                    if ((inv.items[index]?.count ?? 0) !== target) {
+                        offStock = true;
+                    }
                     continue;
                 }
                 // Item stock is over min
-                if (item.count > invType.stockcount[index] && tick % invType.stockrate[index] === 0) {
-                    inv.remove(item.id, 1, index);
-                    inv.update = true;
+                if (item.count > target) {
+                    if (tick % invType.stockrate[index] === 0) {
+                        inv.remove(item.id, 1, index);
+                        inv.update = true;
+                    }
+                    if ((inv.items[index]?.count ?? 0) !== target) {
+                        offStock = true;
+                    }
                     continue;
                 }
 
                 // Item stock is not listed, such as general stores
                 // Tested on low and high player count worlds, ever 1 minute stock decreases.
-                if (invType.allstock && !invType.stockcount[index] && tick % World.INV_STOCKRATE === 0) {
-                    inv.remove(item.id, 1, index);
-                    inv.update = true;
+                if (invType.allstock && !target) {
+                    if (tick % World.INV_STOCKRATE === 0) {
+                        inv.remove(item.id, 1, index);
+                        inv.update = true;
+                    }
+                    if (inv.items[index]) {
+                        offStock = true;
+                    }
                 }
             }
+            inv.needsRestock = offStock;
         }
 
         rsbuf.cleanup();
@@ -2346,6 +2564,13 @@ class World {
                     player.teleport(3221, 3219, 0);
                 }
 
+                if (simSeed !== null && simSeedAnchor.test(username)) {
+                    this.simAnchorTick = this.currentTick + 1;
+                    // SIM_DET: the timers of the players already in (hitpoint and stat regen, prayer, poison) restart at
+                    // the anchor, as the new player's start there, so their phase does not hang on how many ticks the
+                    // earlier logins took in wall-clock time.
+                    if (SIM_DET) for (const other of this.players) if (other) for (const timer of other.timers.values()) timer.clock = this.simAnchorTick;
+                }
                 this.newPlayers.add(player);
                 client.state = 1;
             } catch (err) {

@@ -65,7 +65,13 @@ interface LayerData {
     values: Int32Array;
 }
 
+const CACHE_CHUNK_MAX = 256;
+
 export class LocIndex {
+    private readonly chunkCache = new Map<number, Int32Array | null>();
+    private readonly lastChunkKey = new Int32Array(SECTION_COUNT).fill(-1);
+    private readonly lastChunk: (Int32Array | null)[] = new Array(SECTION_COUNT).fill(null);
+
     private constructor(private readonly layers: LayerData[]) {}
 
     get size(): number {
@@ -86,27 +92,72 @@ export class LocIndex {
     }
 
     private lookupSection(section: number, level: number, worldX: number, worldZ: number): number {
-        const data = this.layers[section];
-        if (!data) {
-            return 0;
+        const l = level & 0x3;
+        const wx = worldX & 0x3fff;
+        const wz = worldZ & 0x3fff;
+        const cx = wx >> 6;
+        const cz = wz >> 6;
+        const ck = (section << 18) | (l << 16) | (cx << 8) | cz;
+
+        let chunk: Int32Array | null;
+        if (this.lastChunkKey[section] === ck) {
+            chunk = this.lastChunk[section]!;
+        } else {
+            chunk = this.loadChunk(section, l, cx, cz, ck);
+            this.lastChunkKey[section] = ck;
+            this.lastChunk[section] = chunk;
+        }
+        return chunk ? chunk[((wx & 63) << 6) | (wz & 63)]! : 0;
+    }
+
+    private loadChunk(section: number, l: number, cx: number, cz: number, ck: number): Int32Array | null {
+        const cached = this.chunkCache.get(ck);
+        if (cached !== undefined) {
+            return cached;
         }
 
-        const key = packKey(level, worldX, worldZ);
+        const data = this.layers[section];
+        if (!data || data.keys.length === 0) {
+            if (this.chunkCache.size >= CACHE_CHUNK_MAX) this.chunkCache.clear();
+            this.chunkCache.set(ck, null);
+            return null;
+        }
+
+        const keys = data.keys;
+        const values = data.values;
+        const len = keys.length;
+        const xBase = cx << 6;
+        const zStart = cz << 6;
+        const levelBits = l << 28;
         let lo = 0;
-        let hi = data.keys.length - 1;
-        while (lo <= hi) {
-            const mid = (lo + hi) >>> 1;
-            const probe = data.keys[mid];
-            if (probe === key) {
-                return data.values[mid];
+        let grid: Int32Array | null = null;
+
+        for (let lx = 0; lx < 64 && lo < len; lx++) {
+            const xShift = levelBits | ((xBase | lx) << 14);
+            const kMin = xShift | zStart;
+            const kMax = xShift | (zStart + 63);
+            if (keys[lo]! < kMin) {
+                let a = lo;
+                let b = len - 1;
+                while (a <= b) {
+                    const m = (a + b) >>> 1;
+                    if (keys[m]! < kMin) a = m + 1;
+                    else b = m - 1;
+                }
+                lo = a;
             }
-            if (probe < key) {
-                lo = mid + 1;
-            } else {
-                hi = mid - 1;
+            while (lo < len && keys[lo]! <= kMax) {
+                grid ??= new Int32Array(4096);
+                grid[(lx << 6) | (keys[lo]! & 63)] = values[lo]!;
+                lo++;
             }
         }
-        return 0;
+
+        if (this.chunkCache.size >= CACHE_CHUNK_MAX) {
+            this.chunkCache.clear();
+        }
+        this.chunkCache.set(ck, grid);
+        return grid;
     }
 
     // ---------------------------------------------------------------- building

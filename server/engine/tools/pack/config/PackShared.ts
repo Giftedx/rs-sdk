@@ -633,7 +633,8 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, -795412965);
+                // rs-sdk appends grand_exchange_booth (loc5116); the first5116 records retain canonical CRC -795412965.
+                return Packet.checkcrc(client.data, 0, client.pos, 1515714638);
             }
         );
     }
@@ -708,7 +709,8 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, 424938091);
+                // Appended grand_exchange_teller; canonical prefix CRC 424938091.
+                return Packet.checkcrc(client.data, 0, client.pos, 2103202885);
             }
         );
     }
@@ -783,7 +785,8 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, 266133304);
+                // Extended through pvp_death_mark1000; canonical prefix CRC 266133304.
+                return Packet.checkcrc(client.data, 0, client.pos, 1317612926);
             }
         );
     }

@@ -367,4 +367,66 @@ describe('ReachProbe caching', () => {
         const offscene = fakeClient(map, -1, BuildArea.SIZE + 5);
         expect(new ReachProbe(offscene as any).available()).toBe(false);
     });
+
+    test('CollisionMap mutations invalidate without calling probe.invalidate(), while unchanged queries reuse the fill', () => {
+        // Seal a 9x9 room except a gap on the south wall, then mutate through every CollisionMap writer.
+        const map = walledRoom(45, 55, 45, 55, [[50, 45]]);
+        const client = fakeClient(map, 30, 30);
+        const probe = new ReachProbe(client as any);
+
+        // Initial fill reaches (50, 50); stationary repeated checks must reuse the fill (generation unchanged).
+        expect(probe.canReach(tileRule(50, 50))).toBe(true);
+        const genAfterFirstFill = (probe as any).generation as number;
+        expect(probe.canReach(tileRule(50, 51))).toBe(true);
+        expect(probe.canReach(tileRule(49, 50))).toBe(true);
+        expect((probe as any).generation).toBe(genAfterFirstFill);
+
+        // blockGround / unblockGround without invalidate().
+        map.blockGround(50, 45);
+        expect(probe.canReach(tileRule(50, 50))).toBe(false);
+        expect((probe as any).generation).toBe(genAfterFirstFill + 1);
+        map.unblockGround(50, 45);
+        expect(probe.canReach(tileRule(50, 50))).toBe(true);
+        expect((probe as any).generation).toBe(genAfterFirstFill + 2);
+
+        // addWall / delWall without invalidate().
+        map.addWall(50, 45, LocShape.WALL_STRAIGHT, LocAngle.SOUTH, false);
+        expect(probe.canReach(tileRule(50, 50))).toBe(false);
+        map.delWall(50, 45, LocShape.WALL_STRAIGHT, LocAngle.SOUTH, false);
+        expect(probe.canReach(tileRule(50, 50))).toBe(true);
+
+        // addLoc / delLoc without invalidate().
+        map.addLoc(50, 45, 1, 1, LocAngle.WEST, false);
+        expect(probe.canReach(tileRule(50, 50))).toBe(false);
+        map.delLoc(50, 45, 1, 1, LocAngle.WEST, false);
+        expect(probe.canReach(tileRule(50, 50))).toBe(true);
+
+        // Seal doorway then clear via reset() without invalidate().
+        map.blockGround(50, 45);
+        expect(probe.canReach(tileRule(50, 50))).toBe(false);
+        map.reset();
+        expect(probe.canReach(tileRule(50, 50))).toBe(true);
+    });
+
+    test('versionless mock CollisionMap never serves stale fills', () => {
+        const real = walledRoom(45, 55, 45, 55);
+        const versionless = {
+            startX: real.startX,
+            startZ: real.startZ,
+            sizeX: real.sizeX,
+            sizeZ: real.sizeZ,
+            flags: real.flags,
+            testWall: real.testWall.bind(real),
+            testWDecor: real.testWDecor.bind(real),
+            testLoc: real.testLoc.bind(real),
+        };
+        const client = fakeClient(versionless as any, 30, 30);
+        const probe = new ReachProbe(client as any);
+
+        expect(probe.canReach(tileRule(50, 50))).toBe(false);
+        const gen1 = (probe as any).generation as number;
+        real.unblockGround(50, 45);
+        expect(probe.canReach(tileRule(50, 50))).toBe(true);
+        expect((probe as any).generation).toBe(gen1 + 1);
+    });
 });

@@ -88,6 +88,18 @@ export class SceneLite {
         return -1;
     }
 
+    /** Direct lookup of (shape, angle) without building synthetic typecodes across all 4 layers. */
+    locShapeAngle(level: number, sceneX: number, sceneZ: number, locId: number): { shape: number; angle: number } | null {
+        const layers = [LocLayer.WALL, LocLayer.WALL_DECOR, LocLayer.GROUND, LocLayer.GROUND_DECOR];
+        for (let i = 0; i < layers.length; i++) {
+            const value = this.valueAt(layers[i]!, level, sceneX, sceneZ);
+            if (value > 0 && valueLocId(value) === locId) {
+                return { shape: valueShape(value), angle: valueAngle(value) };
+            }
+        }
+        return null;
+    }
+
     // --------------------------------------------------------- zone mutations
 
     /** LOC_ADD_CHANGE: server placed or replaced a loc at a world coord. */
@@ -157,9 +169,11 @@ export class SceneLite {
         const worldX = this.baseX + sceneX;
         const worldZ = this.baseZ + sceneZ;
 
-        const override = this.overlay.get(overlayKey(layer, level, worldX, worldZ));
-        if (override !== undefined) {
-            return override === DELETED ? 0 : override;
+        if (this.overlay.size > 0) {
+            const override = this.overlay.get(overlayKey(layer, level, worldX, worldZ));
+            if (override !== undefined) {
+                return override === DELETED ? 0 : override;
+            }
         }
 
         return this.index.lookup(layer, level, worldX, worldZ);

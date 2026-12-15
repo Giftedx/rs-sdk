@@ -2,7 +2,7 @@ import { BuildArea } from './build.js';
 import { CoordGrid } from './coord.js';
 import { ZoneMap } from './grid.js';
 import { NpcInfoFaceCoord, NpcInfoFaceEntity, PlayerInfoFaceCoord, PlayerInfoFaceEntity } from './messages.js';
-import { Npc } from './npc.js';
+import { decNpcObservers, incNpcObservers, Npc } from './npc.js';
 import { Packet } from './packet.js';
 import { NpcInfoProt, PlayerInfoProt } from './prot.js';
 import { Player } from './player.js';
@@ -310,7 +310,7 @@ export class NpcInfoEncoder {
             if (!other || other.nid === -1 || other.tele || other.coord.y() !== player.coord.y() || !CoordGrid.withinDistanceSw(player.coord, other.coord, BuildArea.PREFERRED_VIEW_DISTANCE) || !other.active) {
                 this.remove(player, nid);
                 if (other) {
-                    other.observers = Math.max(other.observers - 1, 0);
+                    decNpcObservers(other);
                 }
                 continue;
             }
@@ -352,7 +352,7 @@ export class NpcInfoEncoder {
             }
 
             this.add(renderer, player, other, other.nid, other.ntype, other.coord.x() - player.coord.x(), other.coord.z() - player.coord.z(), other.jump);
-            other.observers += 1;
+            incNpcObservers(other);
             bytes += length + 1;
         }
     }

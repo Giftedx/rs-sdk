@@ -55,6 +55,7 @@ export class Player {
     graphicHeight = -1;
     graphicDelay = -1;
     exactMove: ExactMove | null = null;
+    dirty = false;
 
     constructor(readonly pid: number) {}
 

@@ -3,6 +3,62 @@ import CollisionEngine from '#/engine/routefinder/CollisionEngine.js';
 import { CollisionFlag, CollisionType } from '#/engine/routefinder/flags.js';
 
 export function canTravel(flags: CollisionEngine, y: number, x: number, z: number, offsetX: number, offsetZ: number, size: number, extraFlag: number, collision: CollisionType): boolean {
+    if (size === 1 && collision === CollisionType.NORMAL) {
+        if (offsetX === 0) {
+            if (offsetZ === -1) {
+                return (flags.get(x, z - 1, y) & (CollisionFlag.BLOCK_SOUTH | extraFlag)) === 0;
+            }
+            if (offsetZ === 1) {
+                return (flags.get(x, z + 1, y) & (CollisionFlag.BLOCK_NORTH | extraFlag)) === 0;
+            }
+            return false;
+        }
+        if (offsetZ === 0) {
+            if (offsetX === -1) {
+                return (flags.get(x - 1, z, y) & (CollisionFlag.BLOCK_WEST | extraFlag)) === 0;
+            }
+            if (offsetX === 1) {
+                return (flags.get(x + 1, z, y) & (CollisionFlag.BLOCK_EAST | extraFlag)) === 0;
+            }
+            return false;
+        }
+        if (offsetX === -1) {
+            if (offsetZ === -1) {
+                return (
+                    (flags.get(x - 1, z - 1, y) & (CollisionFlag.BLOCK_SOUTH_WEST | extraFlag)) === 0 &&
+                    (flags.get(x - 1, z, y) & (CollisionFlag.BLOCK_WEST | extraFlag)) === 0 &&
+                    (flags.get(x, z - 1, y) & (CollisionFlag.BLOCK_SOUTH | extraFlag)) === 0
+                );
+            }
+            if (offsetZ === 1) {
+                return (
+                    (flags.get(x - 1, z + 1, y) & (CollisionFlag.BLOCK_NORTH_WEST | extraFlag)) === 0 &&
+                    (flags.get(x - 1, z, y) & (CollisionFlag.BLOCK_WEST | extraFlag)) === 0 &&
+                    (flags.get(x, z + 1, y) & (CollisionFlag.BLOCK_NORTH | extraFlag)) === 0
+                );
+            }
+            return false;
+        }
+        if (offsetX === 1) {
+            if (offsetZ === -1) {
+                return (
+                    (flags.get(x + 1, z - 1, y) & (CollisionFlag.BLOCK_SOUTH_EAST | extraFlag)) === 0 &&
+                    (flags.get(x + 1, z, y) & (CollisionFlag.BLOCK_EAST | extraFlag)) === 0 &&
+                    (flags.get(x, z - 1, y) & (CollisionFlag.BLOCK_SOUTH | extraFlag)) === 0
+                );
+            }
+            if (offsetZ === 1) {
+                return (
+                    (flags.get(x + 1, z + 1, y) & (CollisionFlag.BLOCK_NORTH_EAST | extraFlag)) === 0 &&
+                    (flags.get(x + 1, z, y) & (CollisionFlag.BLOCK_EAST | extraFlag)) === 0 &&
+                    (flags.get(x, z + 1, y) & (CollisionFlag.BLOCK_NORTH | extraFlag)) === 0
+                );
+            }
+            return false;
+        }
+        return false;
+    }
+
     if (offsetX === 0 && offsetZ === -1) {
         return !isBlockedSouth(flags, y, x, z, size, extraFlag, collision);
     }

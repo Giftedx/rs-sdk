@@ -17,6 +17,8 @@ export default class CollisionMap {
     readonly sizeX: number;
     readonly sizeZ: number;
     readonly flags: Int32Array;
+    /** Bumped on every flag mutation so ReachProbe detects collision changes without eager invalidation. */
+    version: number = 0;
 
     constructor() {
         this.sizeX = BuildArea.SIZE;
@@ -36,14 +38,17 @@ export default class CollisionMap {
                 }
             }
         }
+        this.version = (this.version + 1) | 0;
     }
 
     blockGround(tileX: number, tileZ: number): void {
         this.flags[CollisionMap.index(tileX - this.startX, tileZ - this.startZ)] |= CollisionFlag.WR_GRND;
+        this.version = (this.version + 1) | 0;
     }
 
     unblockGround(tileX: number, tileZ: number): void {
         this.flags[CollisionMap.index(tileX - this.startX, tileZ - this.startZ)] &= ~CollisionFlag.WR_GRND;
+        this.version = (this.version + 1) | 0;
     }
 
     addLoc(tileX: number, tileZ: number, sizeX: number, sizeZ: number, angle: LocAngle, blockrange: boolean): void {
@@ -410,9 +415,11 @@ export default class CollisionMap {
 
     private addCMap(x: number, z: number, flags: number): void {
         this.flags[CollisionMap.index(x, z)] |= flags;
+        this.version = (this.version + 1) | 0;
     }
 
     private remCMap(x: number, z: number, flags: number): void {
         this.flags[CollisionMap.index(x, z)] &= CollisionFlag._BOUNDS - flags;
+        this.version = (this.version + 1) | 0;
     }
 }

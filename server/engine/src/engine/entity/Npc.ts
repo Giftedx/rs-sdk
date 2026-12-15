@@ -35,6 +35,7 @@ import ScriptRunner from '#/engine/script/ScriptRunner.js';
 import ScriptState from '#/engine/script/ScriptState.js';
 import ServerTriggerType from '#/engine/script/ServerTriggerType.js';
 import World from '#/engine/World.js';
+import { simAction, simActionOn } from '#/simseed.js';
 import LinkList from '#/datastruct/LinkList.js';
 import { printError } from '#/util/Logger.js';
 
@@ -73,6 +74,85 @@ export default class Npc extends PathingEntity {
     stuckCounter: number = 0;
 
     heroPoints: HeroPoints = new HeroPoints(16); // be sure to reset when stats are recovered/reset
+    private cachedType: NpcType | null = null;
+    private cachedTypeId: number = -1;
+    private cachedBlockWalk: BlockWalk = BlockWalk.NONE;
+    private cachedCollisionStrategy: CollisionType | null = CollisionType.NORMAL;
+    private cachedBlockWalkFlag: CollisionFlag = CollisionFlag.NULL;
+
+    _syncPacked: number = -1;
+    _syncType: number = -1;
+    _syncActive: boolean = false;
+    _syncFaceEntity: number = -2;
+    _syncAngleX: number = -2;
+    _syncAngleZ: number = -2;
+
+    private syncTypeCache(): NpcType {
+        const type = NpcType.get(this.type);
+        this.cachedTypeId = this.type;
+        this.cachedType = type;
+        this.cachedBlockWalk = this.blockWalk;
+        switch (type.moverestrict) {
+            case MoveRestrict.NORMAL:
+            case MoveRestrict.PASSTHRU:
+                this.cachedCollisionStrategy = CollisionType.NORMAL;
+                break;
+            case MoveRestrict.BLOCKED:
+                this.cachedCollisionStrategy = CollisionType.BLOCKED;
+                break;
+            case MoveRestrict.BLOCKED_NORMAL:
+                this.cachedCollisionStrategy = CollisionType.LINE_OF_SIGHT;
+                break;
+            case MoveRestrict.INDOORS:
+                this.cachedCollisionStrategy = CollisionType.INDOORS;
+                break;
+            case MoveRestrict.OUTDOORS:
+                this.cachedCollisionStrategy = CollisionType.OUTDOORS;
+                break;
+            case MoveRestrict.NOMOVE:
+                this.cachedCollisionStrategy = null;
+                break;
+            default:
+                this.cachedCollisionStrategy = CollisionType.NORMAL;
+                break;
+        }
+        switch (type.moverestrict) {
+            case MoveRestrict.BLOCKED:
+                this.cachedBlockWalkFlag = CollisionFlag.OPEN;
+                break;
+            case MoveRestrict.NOMOVE:
+                this.cachedBlockWalkFlag = CollisionFlag.NULL;
+                break;
+            case MoveRestrict.NORMAL:
+            case MoveRestrict.BLOCKED_NORMAL:
+            case MoveRestrict.INDOORS:
+            case MoveRestrict.OUTDOORS:
+            case MoveRestrict.PASSTHRU: {
+                const npcOcc = this.blockWalk === BlockWalk.NONE ? CollisionFlag.OPEN : CollisionFlag.NPC_OCC;
+                const playerOcc = type.moverestrict === MoveRestrict.PASSTHRU ? CollisionFlag.OPEN : CollisionFlag.PLAYER_OCC;
+                this.cachedBlockWalkFlag = (CollisionFlag.BLOCK_NPC_AND_PLAYERS | npcOcc | playerOcc) as CollisionFlag;
+                break;
+            }
+            default:
+                this.cachedBlockWalkFlag = CollisionFlag.NULL;
+                break;
+        }
+        return type;
+    }
+
+    getType(): NpcType {
+        if (this.cachedTypeId !== this.type || !this.cachedType || this.cachedBlockWalk !== this.blockWalk) {
+            return this.syncTypeCache();
+        }
+        return this.cachedType;
+    }
+
+    protected getCollisionStrategy(): CollisionType | null {
+        if (this.cachedTypeId !== this.type || !this.cachedType || this.cachedBlockWalk !== this.blockWalk) {
+            this.syncTypeCache();
+        }
+        return this.cachedCollisionStrategy;
+    }
 
     constructor(level: number, x: number, z: number, width: number, length: number, lifecycle: EntityLifeCycle, nid: number, type: number, blockWalk: BlockWalk) {
         super(level, x, z, width, length, lifecycle, blockWalk, MoveStrategy.NAIVE, NpcInfoProt.FACE_COORD, NpcInfoProt.FACE_ENTITY);
@@ -107,6 +187,60 @@ export default class Npc extends PathingEntity {
     // ---
 
     turn(): void {
+        // Fast-path for stationary/idle NPCs (active, undelayed, no script/hunt/timer/queue/target/waypoints).
+        // Preserves exact lifecycleTick decrement, regenClock, Math.random() draw order, and stuckCounter behavior.
+        if (
+            this.isActive &&
+            !this.delayed &&
+            this.activeScript === null &&
+            this.lifecycleTick < 0 &&
+            this.huntMode === -1 &&
+            this.huntTarget === null &&
+            this.timerInterval <= 0 &&
+            this.queue.isEmpty() &&
+            this.target === null &&
+            this.faceEntity === -1 &&
+            this.targetX === -1 &&
+            this.waypointIndex === -1 &&
+            this.moveSpeed === MoveSpeed.WALK &&
+            this.x === this.lastTickX &&
+            this.z === this.lastTickZ &&
+            (this.targetOp === NpcMode.WANDER || this.targetOp === NpcMode.NONE)
+        ) {
+            this.lifecycleTick--;
+            if (++this.regenClock >= this.regenInterval) {
+                this.regenClock--;
+                this.processRegen();
+            }
+            if (this.targetOp === NpcMode.WANDER) {
+                const type = this.getType();
+                if (type.moverestrict !== MoveRestrict.NOMOVE && Math.random() < 0.125) {
+                    this.wander(type.wanderrange);
+                    this.updateMovement();
+                    const onSpawn = this.x === this.startX && this.z === this.startZ && this.level === this.startLevel;
+                    if (this.stuckCounter++ > 500) {
+                        if (!onSpawn) {
+                            this.teleport(this.startX, this.startZ, this.startLevel);
+                        }
+                        this.stuckCounter = 0;
+                    }
+                    this.reorientEntity();
+                    this.reorient();
+                    this.setFaceEntity();
+                    this.validateDistanceWalked();
+                    return;
+                }
+                if (this.stuckCounter++ > 500) {
+                    if (this.x !== this.startX || this.z !== this.startZ || this.level !== this.startLevel) {
+                        this.teleport(this.startX, this.startZ, this.startLevel);
+                        this.validateDistanceWalked();
+                    }
+                    this.stuckCounter = 0;
+                }
+            }
+            return;
+        }
+
         // Continue npc_delay'd script
         if (this.isActive) {
             if (this.delayed && World.currentTick >= this.delayedUntil) this.delayed = false;
@@ -170,7 +304,9 @@ export default class Npc extends PathingEntity {
         }
 
         // Set target from hunt
-        this.consumeHuntTarget();
+        if (this.huntTarget !== null) {
+            this.consumeHuntTarget();
+        }
         // Regen
         this.processRegen();
         // Timer
@@ -199,6 +335,8 @@ export default class Npc extends PathingEntity {
         this.delayedUntil = -1;
         this.huntTarget = null;
         this.queue.clear();
+        this._syncPacked = -1;
+        this._syncType = -1;
     }
 
     getVar(id: number) {
@@ -292,7 +430,7 @@ export default class Npc extends PathingEntity {
             this.uid = (this.type << 16) | this.nid;
             this.unfocus();
             this.playAnimation(-1, 0); // reset animation or last anim has a chance to appear on respawn
-            const npcType: NpcType = NpcType.get(this.type);
+            const npcType: NpcType = this.getType();
             for (let index = 0; index < npcType.stats.length; index++) {
                 const level = npcType.stats[index];
                 this.levels[index] = level;
@@ -347,7 +485,7 @@ export default class Npc extends PathingEntity {
     }
 
     updateMovement(): boolean {
-        const type = NpcType.get(this.type);
+        const type = this.getType();
         if (type.moverestrict === MoveRestrict.NOMOVE) {
             return false;
         }
@@ -358,7 +496,6 @@ export default class Npc extends PathingEntity {
 
         if (this.waypointIndex !== -1) {
             if (this.walktrigger !== -1) {
-                const type = NpcType.get(this.type);
                 const script = ScriptProvider.getByTrigger(ServerTriggerType.AI_QUEUE1 + this.walktrigger, type.id, type.category);
                 this.walktrigger = -1;
 
@@ -393,28 +530,10 @@ export default class Npc extends PathingEntity {
     }
 
     blockWalkFlag(): CollisionFlag {
-        const type: NpcType = NpcType.get(this.type);
-        switch (type.moverestrict) {
-            case MoveRestrict.BLOCKED:
-                return CollisionFlag.OPEN;
-            case MoveRestrict.NOMOVE:
-                return CollisionFlag.NULL;
-            case MoveRestrict.NORMAL:
-            case MoveRestrict.BLOCKED_NORMAL:
-            case MoveRestrict.INDOORS:
-            case MoveRestrict.OUTDOORS:
-            case MoveRestrict.PASSTHRU: {
-                // Hard blocks (locs/walls, blockwalk=all npcs) always apply. Two orthogonal opt-outs:
-                //  - an npc that sets no collision of its own (blockwalk=none) doesn't respect
-                //    npc-occupancy, so it's free to walk through other npcs;
-                //  - a passthru npc doesn't respect player-occupancy, so it walks through players.
-                const npcOcc = this.blockWalk === BlockWalk.NONE ? CollisionFlag.OPEN : CollisionFlag.NPC_OCC;
-                const playerOcc = type.moverestrict === MoveRestrict.PASSTHRU ? CollisionFlag.OPEN : CollisionFlag.PLAYER_OCC;
-                return (CollisionFlag.BLOCK_NPC_AND_PLAYERS | npcOcc | playerOcc) as CollisionFlag;
-            }
-            default:
-                return CollisionFlag.NULL;
+        if (this.cachedTypeId !== this.type || !this.cachedType || this.cachedBlockWalk !== this.blockWalk) {
+            this.syncTypeCache();
         }
+        return this.cachedBlockWalkFlag;
     }
 
     defaultMoveSpeed(): MoveSpeed {
@@ -428,12 +547,11 @@ export default class Npc extends PathingEntity {
 
     resetDefaults(): void {
         this.clearInteraction();
-        const type: NpcType = NpcType.get(this.type);
+        const type: NpcType = this.getType();
         this.targetOp = type.defaultmode;
 
-        const npcType: NpcType = NpcType.get(this.type);
-        this.huntMode = npcType.huntmode;
-        this.huntrange = npcType.huntrange;
+        this.huntMode = type.huntmode;
+        this.huntrange = type.huntrange;
         this.huntClock = 0;
         this.huntTarget = null;
         // Reset timer interval
@@ -530,7 +648,7 @@ export default class Npc extends PathingEntity {
             // Every time we regen, let's reload regen interval from NPC type
             // This seems to match NPC behavior for when they change type, the regenrate doesn't update until a regen happens
             // See: Vorkath in OSRS
-            const type = NpcType.get(this.type);
+            const type = this.getType();
             this.regenInterval = type.regenrate;
             this.regenClock = 0;
 
@@ -549,7 +667,7 @@ export default class Npc extends PathingEntity {
 
     private processTimers() {
         if (this.timerInterval > 0 && ++this.timerClock >= this.timerInterval) {
-            const type = NpcType.get(this.type);
+            const type = this.getType();
             const script = ScriptProvider.getByTrigger(ServerTriggerType.AI_TIMER, type.id, type.category);
             if (script) {
                 this.executeScript(ScriptRunner.init(script, this));
@@ -559,7 +677,7 @@ export default class Npc extends PathingEntity {
     }
 
     private processQueue() {
-        if (!this.isActive) {
+        if (!this.isActive || this.queue.isEmpty()) {
             return;
         }
 
@@ -571,7 +689,7 @@ export default class Npc extends PathingEntity {
 
             if (!this.delayed && request.delay <= 0) {
                 request.unlink();
-                const type: NpcType = NpcType.get(this.type);
+                const type: NpcType = this.getType();
                 const script = ScriptProvider.getByTrigger(request.queueId, type.id, type.category);
                 if (script) {
                     const state = ScriptRunner.init(script, this, null, request.args);
@@ -589,7 +707,7 @@ export default class Npc extends PathingEntity {
 
         // Failsafe
         if (this.targetOp === NpcMode.NULL) {
-            const type: NpcType = NpcType.get(this.type);
+            const type: NpcType = this.getType();
             this.targetOp = type.defaultmode;
         }
 
@@ -715,7 +833,7 @@ export default class Npc extends PathingEntity {
     }
 
     private wanderMode(): void {
-        const type = NpcType.get(this.type);
+        const type = this.getType();
 
         // 1/8 chance to move every tick (even if they already have a destination)
         if (type.moverestrict !== MoveRestrict.NOMOVE && Math.random() < 0.125) {
@@ -736,7 +854,7 @@ export default class Npc extends PathingEntity {
     }
 
     private patrolMode(): void {
-        const type = NpcType.get(this.type);
+        const type = this.getType();
         const patrolPoints = type.patrolCoord;
 
         if (patrolPoints.length === 0) {
@@ -990,6 +1108,11 @@ export default class Npc extends PathingEntity {
         }
     }
 
+    // SIM_ACTION_FILE: why this npc does or does not take a player it could hunt.
+    private simHunt(player: Player, result: string): void {
+        simAction(`t=${World.currentTick} ${player.username} hunt npc=${NpcType.get(this.type).debugname} at=${this.x},${this.z} range=${this.huntrange} ${result}`);
+    }
+
     private huntPlayers(hunt: HuntType): Entity[] {
         const type: NpcType = NpcType.get(this.type);
         const players: Entity[] = [];
@@ -1001,21 +1124,26 @@ export default class Npc extends PathingEntity {
             }
 
             if (hunt.checkNotBusy && player.busy()) {
+                if (simActionOn) this.simHunt(player, 'skip=player-busy');
                 continue;
             }
 
             if (hunt.checkAfk && player.zonesAfk()) {
+                if (simActionOn) this.simHunt(player, 'skip=player-afk');
                 continue;
             }
 
             if (hunt.checkNotTooStrong === HuntCheckNotTooStrong.OUTSIDE_WILDERNESS && !player.isInWilderness() && player.combatLevel > type.vislevel * 2) {
+                if (simActionOn) this.simHunt(player, `skip=too-strong combat=${player.combatLevel} vislevel=${type.vislevel}`);
                 continue;
             }
             if (this.target !== player && !World.gameMap.isMulti(CoordGrid.packCoord(player.level, player.x, player.z))) {
                 if (hunt.checkNotCombat !== -1 && (player.getVar(hunt.checkNotCombat) as number) + 8 > World.currentTick) {
+                    if (simActionOn) this.simHunt(player, 'skip=player-in-combat');
                     continue;
                 }
                 if (hunt.checkNotCombatSelf !== -1 && (this.getVar(hunt.checkNotCombatSelf) as number) + 8 > World.currentTick) {
+                    if (simActionOn) this.simHunt(player, 'skip=npc-in-combat');
                     continue;
                 }
             }
@@ -1025,6 +1153,7 @@ export default class Npc extends PathingEntity {
                     return checkVar.varId === -1 || hunt.checkHuntCondition(player.getVar(checkVar.varId) as number, checkVar.condition, checkVar.val);
                 })
             ) {
+                if (simActionOn) this.simHunt(player, `skip=var ${hunt.checkVars.map(v => `${v.varId}${v.condition}${v.val}:${player.getVar(v.varId)}`).join(',')}`);
                 continue;
             }
 
@@ -1038,9 +1167,11 @@ export default class Npc extends PathingEntity {
                     quantity = player.invTotalCat(hunt.checkInv, hunt.checkObjCat);
                 }
                 if (!hunt.checkHuntCondition(quantity, hunt.checkInvCondition, hunt.checkInvVal)) {
+                    if (simActionOn) this.simHunt(player, `skip=inv quantity=${quantity}`);
                     continue;
                 }
             }
+            if (simActionOn) this.simHunt(player, 'candidate');
             players.push(player);
         }
         return players;
