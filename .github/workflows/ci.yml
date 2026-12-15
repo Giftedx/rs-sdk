@@ -30,7 +30,7 @@ jobs:
       - name: Build game content for compiled-script regression tests
         working-directory: server/engine
         env:
-          BUILD_VERIFY: "false"
+          BUILD_VERIFY: "true"
         run: bun run build
 
       - name: Type-check, test, and verify generated docs
