@@ -1,7 +1,8 @@
 generator kysely {
     provider = "prisma-kysely"
 
-    output       = "../../src/db"
+    // The engine shares hand-maintained declarations across both backends.
+    output       = "../../out/singleworld"
     fileName     = "types.ts"
     enumFileName = "enums.ts"
 }

@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 test('Prisma validates both schemas, generates Kysely types and deploys SQLite twice in a clean engine', () => {
@@ -9,6 +9,7 @@ test('Prisma validates both schemas, generates Kysely types and deploys SQLite t
     const engine = join(import.meta.dir, '..');
     const cwd = mkdtempSync(join(engine, '.prisma-check-'));
     const types = join(cwd, 'src/db/types.ts');
+    const shared = 'export type SharedEngineDeclarations = true;\n';
     const file = join(cwd, 'db.sqlite');
     const env = { ...process.env, DB_SQLITE_PATH: '', DATABASE_URL: 'mysql://localhost:1/validate_only', CHECKPOINT_DISABLE: '1' };
     const run = (...args: string[]) => execFileSync(process.execPath, args, {
@@ -19,12 +20,14 @@ test('Prisma validates both schemas, generates Kysely types and deploys SQLite t
         for (const path of ['prisma', 'package.json', 'tools/server/prisma-multi.ts', 'src/util/WorldConfig.ts', 'src/util/TryParse.ts']) {
             cpSync(join(engine, path), join(cwd, path), { recursive: true });
         }
+        mkdirSync(join(cwd, 'src/db'));
+        writeFileSync(types, shared);
         for (const world of ['singleworld', 'multiworld']) {
             const config = `prisma/${world}/prisma.config.ts`;
             run('--bun', 'prisma', 'validate', '--config', config);
             run('run', world === 'singleworld' ? 'sqlite:generate' : 'db:generate');
-            expect(readFileSync(types, 'utf8')).toContain('account_login');
-            rmSync(types);
+            expect(readFileSync(join(cwd, 'out', world, 'types.ts'), 'utf8')).toContain('account_login');
+            expect(readFileSync(types, 'utf8')).toBe(shared);
         }
         expect(existsSync(file)).toBe(false);
         if (process.platform === 'linux') {
@@ -49,6 +52,7 @@ test('Prisma validates both schemas, generates Kysely types and deploys SQLite t
         expect(existsSync(join(cwd, 'volume/db.sqlite'))).toBe(process.platform === 'linux');
         run('run', 'sqlite:migrate');
         expect(applied()).toEqual(first);
+        expect(readFileSync(types, 'utf8')).toBe(shared);
     } finally {
         rmSync(cwd, { recursive: true, force: true });
     }

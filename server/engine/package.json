@@ -15,8 +15,8 @@
     "clean": "bun run tools/pack/Clean.ts",
     "db:migrate": "bun run tools/server/prisma-multi.ts migrate deploy",
     "db:generate": "bun run tools/server/prisma-multi.ts generate",
-    "db:reset": "bun run tools/server/prisma-multi.ts migrate reset --force && bun run db:generate",
-    "db:schema": "bun run tools/server/prisma-multi.ts migrate dev && bun run db:generate",
+    "db:reset": "bun run tools/server/prisma-multi.ts migrate reset --force",
+    "db:schema": "bun run tools/server/prisma-multi.ts migrate dev",
     "dev": "bun run --watch src/app.ts",
     "friend": "bun run src/friend.ts",
     "hiscores": "bun run src/hiscores.ts",
@@ -28,8 +28,8 @@
     "setup": "bun i && bun run src/setup.ts",
     "sqlite:migrate": "bun prisma/singleworld/database.ts && bun --bun prisma migrate deploy --config prisma/singleworld/prisma.config.ts",
     "sqlite:generate": "bun --bun prisma generate --config prisma/singleworld/prisma.config.ts",
-    "sqlite:reset": "bun --bun prisma migrate reset --force --config prisma/singleworld/prisma.config.ts && bun run sqlite:generate",
-    "sqlite:schema": "bun prisma/singleworld/database.ts && bun --bun prisma migrate dev --config prisma/singleworld/prisma.config.ts && bun run sqlite:generate",
+    "sqlite:reset": "bun --bun prisma migrate reset --force --config prisma/singleworld/prisma.config.ts",
+    "sqlite:schema": "bun prisma/singleworld/database.ts && bun --bun prisma migrate dev --config prisma/singleworld/prisma.config.ts",
     "start": "bun install && bun run src/app.ts"
   },
   "lint-staged": {
