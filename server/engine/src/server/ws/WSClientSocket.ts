@@ -25,7 +25,11 @@ export default class WSClientSocket extends ClientSocket {
     // login/logout, anything mid-tick - packets go out immediately as before, so their
     // latency is unchanged. Clients read the socket as a byte stream (ClientStream queues
     // frames), so framing is not observable.
-    static batching = false;
+    // Lockstep sim (SIM_LOCKSTEP=1, a local practice engine only): a client cannot act before the tick ends, so every
+    // packet of a tick goes out in one message. World flushes after processClientsOut() and before it waits for the
+    // acks. A spar tick sent about 1000 script packets (varps, sounds, texts), each as its own frame.
+    static readonly simBatchAll = process.env.SIM_LOCKSTEP === '1';
+    static batching = WSClientSocket.simBatchAll;
     private pending: Uint8Array = new Uint8Array(4096);
     private pendingLen = 0;
 
@@ -84,7 +88,7 @@ export default class WSClientSocket extends ClientSocket {
     }
 
     static endBatch(): void {
-        WSClientSocket.batching = false;
+        WSClientSocket.batching = WSClientSocket.simBatchAll;
         for (const socket of pendingFlush) {
             socket.flush();
         }

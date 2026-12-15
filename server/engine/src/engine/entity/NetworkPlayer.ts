@@ -5,6 +5,7 @@ import { CoordGrid } from '#/engine/CoordGrid.js';
 import { ModalState } from '#/engine/entity/ModalState.js';
 import Player from '#/engine/entity/Player.js';
 import World from '#/engine/World.js';
+import { simAction, simActionOn } from '#/simseed.js';
 import { WorldStat } from '#/engine/WorldStat.js';
 import Zone from '#/engine/zone/Zone.js';
 import Packet from '#/io/Packet.js';
@@ -136,6 +137,7 @@ export class NetworkPlayer extends Player {
             if (decoder) {
                 const message = decoder.decode(NetworkPlayer.inBuf, this.client.waiting);
                 const success: boolean = ClientGameProtRepository.getHandler(packetType)?.handle(message, this) ?? false;
+                if (simActionOn && message.constructor.name !== 'NoTimeout') simAction(`t=${World.currentTick} ${this.username} in ${message.constructor.name} ok=${success} delayed=${this.delayed} modal=${this.modalState} protect=${this.protect} target=${this.target ? this.target.constructor.name : '-'} at=${this.x},${this.z}`);
 
                 // todo: move out of model
                 if (success && message.category === ClientGameProtCategory.USER_EVENT) {

@@ -14,29 +14,38 @@ export default class ZoneMap {
         return { x, z, level };
     }
 
-    private readonly zones: Map<number, Zone>;
+    private readonly pages: ((Zone | undefined)[] | undefined)[] = new Array(4096);
+    private readonly zoneList: Zone[] = [];
     private readonly grids: Map<number, ZoneGrid>;
 
     constructor() {
-        this.zones = new Map();
         this.grids = new Map();
     }
 
     zone(x: number, z: number, level: number): Zone {
-        const zoneIndex: number = ZoneMap.zoneIndex(x, z, level);
-        let zone: Zone | undefined = this.zones.get(zoneIndex);
-        if (typeof zone == 'undefined') {
-            zone = new Zone(zoneIndex);
-            this.zones.set(zoneIndex, zone);
-        }
-        return zone;
+        const zoneIndex: number = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((level & 0x3) << 22);
+        return this.zoneByIndex(zoneIndex);
+    }
+
+    zoneIfPresent(x: number, z: number, level: number): Zone | undefined {
+        const zoneIndex: number = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((level & 0x3) << 22);
+        const page = this.pages[zoneIndex >>> 12];
+        return page ? page[zoneIndex & 0xfff] : undefined;
     }
 
     zoneByIndex(index: number): Zone {
-        let zone: Zone | undefined = this.zones.get(index);
-        if (typeof zone == 'undefined') {
+        const hi: number = index >>> 12;
+        let page = this.pages[hi];
+        if (!page) {
+            page = new Array(4096);
+            this.pages[hi] = page;
+        }
+        const lo: number = index & 0xfff;
+        let zone: Zone | undefined = page[lo];
+        if (typeof zone === 'undefined') {
             zone = new Zone(index);
-            this.zones.set(index, zone);
+            page[lo] = zone;
+            this.zoneList.push(zone);
         }
         return zone;
     }
@@ -51,21 +60,21 @@ export default class ZoneMap {
     }
 
     zoneCount(): number {
-        return this.zones.size;
+        return this.zoneList.length;
     }
 
     locCount(): number {
         let total: number = 0;
-        for (const zone of this.zones.values()) {
-            total += zone.totalLocs;
+        for (let i = 0; i < this.zoneList.length; i++) {
+            total += this.zoneList[i].totalLocs;
         }
         return total;
     }
 
     objCount(): number {
         let total: number = 0;
-        for (const zone of this.zones.values()) {
-            total += zone.totalObjs;
+        for (let i = 0; i < this.zoneList.length; i++) {
+            total += this.zoneList[i].totalObjs;
         }
         return total;
     }

@@ -17,9 +17,10 @@ export default class ObjType {
     static dat: Packet | null = null;
     static recent: (ObjType | null)[] | null = null;
     static recentPos: number = 0;
+    static cache: (ObjType | undefined)[] | null = null;
     static memServer: boolean = true;
     static modelCache: LruCache<Model> = new LruCache(50);
-    static spriteCache: LruCache<Pix32> = new LruCache(200);
+    static spriteCache: LruCache<Pix32> = new LruCache(100);
 
     id: number = -1;
 
@@ -77,27 +78,32 @@ export default class ObjType {
             offset += idx.g2();
         }
 
-        this.recent = new TypedArray1d(10, null);
-        for (let id: number = 0; id < 10; id++) {
-            this.recent[id] = new ObjType();
-        }
+        this.cache = new Array(this.numDefinitions);
+        this.recent = null;
     }
 
     static list(id: number): ObjType {
-        if (!this.recent || !this.idx || !this.dat) {
-            throw new Error();
-        }
-
-        for (let i: number = 0; i < 10; i++) {
-            const type: ObjType | null = this.recent[i];
-            if (type && type.id === id) {
-                return type;
+        if (this.recent) {
+            for (let i: number = 0; i < this.recent.length; i++) {
+                const type: ObjType | null = this.recent[i];
+                if (type && type.id === id) {
+                    return type;
+                }
             }
         }
 
-        this.recentPos = (this.recentPos + 1) % 10;
+        if (!this.idx || !this.dat) {
+            throw new Error();
+        }
 
-        const obj: ObjType = this.recent[this.recentPos]!;
+        if (this.cache && id >= 0 && id < this.numDefinitions) {
+            const cached = this.cache[id];
+            if (cached) {
+                return cached;
+            }
+        }
+
+        const obj: ObjType = new ObjType();
         this.dat.pos = this.idx[id];
         obj.id = id;
         obj.reset();
@@ -112,6 +118,10 @@ export default class ObjType {
             obj.desc = "Login to a members' server to use this object.";
             obj.op = null;
             obj.iop = null;
+        }
+
+        if (this.cache && id >= 0 && id < this.numDefinitions) {
+            this.cache[id] = obj;
         }
 
         return obj;
@@ -288,8 +298,8 @@ export default class ObjType {
         this.cost = link.cost;
 
         let article: string = 'a';
-        const c: string = (link.name || '').toLowerCase().charAt(0);
-        if (c === 'a' || c === 'e' || c === 'i' || c === 'o' || c === 'u') {
+        const c: string = (link.name || '').charAt(0);
+        if (c === 'A' || c === 'E' || c === 'I' || c === 'O' || c === 'U') {
             article = 'an';
         }
         this.desc = `Swap this note at any bank for ${article} ${link.name}.`;

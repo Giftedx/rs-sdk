@@ -19,6 +19,10 @@ export default abstract class ClientSocket {
     in = Packet.alloc(65535); // node won't let us read from the socket as a stream so we buffer it ourselves
     out = Packet.alloc(1);
 
+    // Lockstep sim: when this socket last received bytes, and a hook the World sets to re-check its tick gate.
+    lastRecvAt = 0;
+    static simOnRecv: (() => void) | null = null;
+
     opcode = -1; // current opcode being read
     waiting = 0; // bytes to wait for (if any)
 
@@ -29,6 +33,8 @@ export default abstract class ClientSocket {
         }
 
         this.in.pdata(data, 0, data.length);
+        this.lastRecvAt = performance.now();
+        ClientSocket.simOnRecv?.();
     }
 
     // available bytes we can read

@@ -1,5 +1,47 @@
 import DoublyLinkable from '#/datastruct/DoublyLinkable.js';
 
+const DONE: IteratorResult<never> = { value: undefined as never, done: true };
+const EMPTY_ITER: IterableIterator<never> = {
+    next() {
+        return DONE;
+    },
+    [Symbol.iterator]() {
+        return this;
+    }
+} as unknown as IterableIterator<never>;
+
+class DoublyLinkListIterator<T extends DoublyLinkable> implements IterableIterator<T> {
+    private readonly list: DoublyLinkList<T>;
+    private readonly reverse: boolean;
+    private started: boolean = false;
+    private savedCursor: DoublyLinkable | null = null;
+
+    constructor(list: DoublyLinkList<T>, reverse: boolean) {
+        this.list = list;
+        this.reverse = reverse;
+    }
+
+    [Symbol.iterator](): IterableIterator<T> {
+        return this;
+    }
+
+    next(): IteratorResult<T> {
+        let link: T | null;
+        if (!this.started) {
+            this.started = true;
+            link = this.reverse ? this.list.tail() : this.list.head();
+        } else {
+            this.list.cursor = this.savedCursor;
+            link = this.reverse ? this.list.prev() : this.list.next();
+        }
+        if (link === null) {
+            return DONE;
+        }
+        this.savedCursor = this.list.cursor;
+        return { value: link, done: false };
+    }
+}
+
 export default class DoublyLinkList<T extends DoublyLinkable> {
     private readonly sentinel: DoublyLinkable = new DoublyLinkable();
     public cursor: DoublyLinkable | null = null;
@@ -70,19 +112,15 @@ export default class DoublyLinkList<T extends DoublyLinkable> {
         return node;
     }
 
-    *all(reverse = false): IterableIterator<T> {
-        if (reverse) {
-            for (let link = this.tail(); link !== null; link = this.prev()) {
-                const save = this.cursor;
-                yield link;
-                this.cursor = save;
-            }
-        } else {
-            for (let link = this.head(); link !== null; link = this.next()) {
-                const save = this.cursor;
-                yield link;
-                this.cursor = save;
-            }
+    isEmpty(): boolean {
+        return this.sentinel.next2 === this.sentinel;
+    }
+
+    all(reverse = false): IterableIterator<T> {
+        if (this.sentinel.next2 === this.sentinel) {
+            this.cursor = null;
+            return EMPTY_ITER;
         }
+        return new DoublyLinkListIterator(this, reverse);
     }
 }

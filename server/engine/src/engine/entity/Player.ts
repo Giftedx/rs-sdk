@@ -43,6 +43,7 @@ import ScriptRunner from '#/engine/script/ScriptRunner.js';
 import ScriptState from '#/engine/script/ScriptState.js';
 import ServerTriggerType from '#/engine/script/ServerTriggerType.js';
 import World from '#/engine/World.js';
+import { simAction, simActionOn } from '#/simseed.js';
 import Packet from '#/io/Packet.js';
 import ChatFilterSettings from '#/network/game/server/model/ChatFilterSettings.js';
 import HintArrow from '#/network/game/server/model/HintArrow.js';
@@ -1375,6 +1376,8 @@ export default class Player extends PathingEntity {
         const followOp = this.targetOp === ServerTriggerType.APPLAYER3 || this.targetOp === ServerTriggerType.OPPLAYER3;
 
         let interacted = false;
+        const simTarget = simActionOn && this.target ? this.target.constructor.name : null;
+        const simAccess = simTarget ? this.canAccess() : false;
 
         // If there is a target and p_access is available, try to interact before movement
         if (this.target && this.canAccess()) {
@@ -1419,6 +1422,8 @@ export default class Player extends PathingEntity {
                 }
             }
         }
+
+        if (simTarget) simAction(`t=${World.currentTick} ${this.username} act target=${simTarget} op=${this.targetOp} access=${simAccess} delayed=${this.delayed} modal=${this.modalState} protect=${this.protect} ran=${interacted} steps=${this.stepsTaken} waypoints=${this.hasWaypoints()} kept=${!!this.target} at=${this.x},${this.z}`);
 
         // If a script called p_op*, then nextTarget is prepped for next cycle
         if (this.nextTarget) {

@@ -103,6 +103,7 @@ export class ReachProbe {
 
     // The fill is only valid while the player and the collision map hold still.
     private filledMap: CollisionMap | null = null;
+    private filledVersion = -1;
     private filledX = -1;
     private filledZ = -1;
     private valid = false;
@@ -176,7 +177,8 @@ export class ReachProbe {
             return null;
         }
 
-        if (this.valid && this.filledMap === map && this.filledX === srcX && this.filledZ === srcZ) {
+        const version = map.version;
+        if (this.valid && version !== undefined && this.filledMap === map && this.filledVersion === version && this.filledX === srcX && this.filledZ === srcZ) {
             return map;
         }
 
@@ -188,92 +190,62 @@ export class ReachProbe {
         let head = 0;
         let tail = 0;
 
-        stamp[CollisionMap.index(srcX, srcZ)] = gen;
+        stamp[srcX * SIZE + srcZ] = gen;
         queue[tail++] = (srcX << 16) | srcZ;
 
         while (head !== tail) {
             const packed = queue[head++];
             const x = packed >> 16;
             const z = packed & 0xffff;
+            const idx = x * SIZE + z;
 
-            let index = CollisionMap.index(x - 1, z);
-            if (x > 0 && stamp[index] !== gen && (flags[index] & CollisionFlag.PL_WALK_E) === CollisionFlag._OPEN) {
-                stamp[index] = gen;
+            const openW = x > 0 && (flags[idx - SIZE] & CollisionFlag.PL_WALK_E) === CollisionFlag._OPEN;
+            if (openW && stamp[idx - SIZE] !== gen) {
+                stamp[idx - SIZE] = gen;
                 queue[tail++] = ((x - 1) << 16) | z;
             }
 
-            index = CollisionMap.index(x + 1, z);
-            if (x < SIZE - 1 && stamp[index] !== gen && (flags[index] & CollisionFlag.PL_WALK_W) === CollisionFlag._OPEN) {
-                stamp[index] = gen;
+            const openE = x < SIZE - 1 && (flags[idx + SIZE] & CollisionFlag.PL_WALK_W) === CollisionFlag._OPEN;
+            if (openE && stamp[idx + SIZE] !== gen) {
+                stamp[idx + SIZE] = gen;
                 queue[tail++] = ((x + 1) << 16) | z;
             }
 
-            index = CollisionMap.index(x, z - 1);
-            if (z > 0 && stamp[index] !== gen && (flags[index] & CollisionFlag.PL_WALK_N) === CollisionFlag._OPEN) {
-                stamp[index] = gen;
+            const openS = z > 0 && (flags[idx - 1] & CollisionFlag.PL_WALK_N) === CollisionFlag._OPEN;
+            if (openS && stamp[idx - 1] !== gen) {
+                stamp[idx - 1] = gen;
                 queue[tail++] = (x << 16) | (z - 1);
             }
 
-            index = CollisionMap.index(x, z + 1);
-            if (z < SIZE - 1 && stamp[index] !== gen && (flags[index] & CollisionFlag.PL_WALK_S) === CollisionFlag._OPEN) {
-                stamp[index] = gen;
+            const openN = z < SIZE - 1 && (flags[idx + 1] & CollisionFlag.PL_WALK_S) === CollisionFlag._OPEN;
+            if (openN && stamp[idx + 1] !== gen) {
+                stamp[idx + 1] = gen;
                 queue[tail++] = (x << 16) | (z + 1);
             }
 
-            index = CollisionMap.index(x - 1, z - 1);
-            if (
-                x > 0 &&
-                z > 0 &&
-                stamp[index] !== gen &&
-                (flags[index] & CollisionFlag.PL_WALK_NE) === 0 &&
-                (flags[CollisionMap.index(x - 1, z)] & CollisionFlag.PL_WALK_E) === CollisionFlag._OPEN &&
-                (flags[CollisionMap.index(x, z - 1)] & CollisionFlag.PL_WALK_N) === CollisionFlag._OPEN
-            ) {
-                stamp[index] = gen;
+            if (openW && openS && stamp[idx - SIZE - 1] !== gen && (flags[idx - SIZE - 1] & CollisionFlag.PL_WALK_NE) === 0) {
+                stamp[idx - SIZE - 1] = gen;
                 queue[tail++] = ((x - 1) << 16) | (z - 1);
             }
 
-            index = CollisionMap.index(x + 1, z - 1);
-            if (
-                x < SIZE - 1 &&
-                z > 0 &&
-                stamp[index] !== gen &&
-                (flags[index] & CollisionFlag.PL_WALK_NW) === 0 &&
-                (flags[CollisionMap.index(x + 1, z)] & CollisionFlag.PL_WALK_W) === CollisionFlag._OPEN &&
-                (flags[CollisionMap.index(x, z - 1)] & CollisionFlag.PL_WALK_N) === CollisionFlag._OPEN
-            ) {
-                stamp[index] = gen;
+            if (openE && openS && stamp[idx + SIZE - 1] !== gen && (flags[idx + SIZE - 1] & CollisionFlag.PL_WALK_NW) === 0) {
+                stamp[idx + SIZE - 1] = gen;
                 queue[tail++] = ((x + 1) << 16) | (z - 1);
             }
 
-            index = CollisionMap.index(x - 1, z + 1);
-            if (
-                x > 0 &&
-                z < SIZE - 1 &&
-                stamp[index] !== gen &&
-                (flags[index] & CollisionFlag.PL_WALK_SE) === 0 &&
-                (flags[CollisionMap.index(x - 1, z)] & CollisionFlag.PL_WALK_E) === CollisionFlag._OPEN &&
-                (flags[CollisionMap.index(x, z + 1)] & CollisionFlag.PL_WALK_S) === CollisionFlag._OPEN
-            ) {
-                stamp[index] = gen;
+            if (openW && openN && stamp[idx - SIZE + 1] !== gen && (flags[idx - SIZE + 1] & CollisionFlag.PL_WALK_SE) === 0) {
+                stamp[idx - SIZE + 1] = gen;
                 queue[tail++] = ((x - 1) << 16) | (z + 1);
             }
 
-            index = CollisionMap.index(x + 1, z + 1);
-            if (
-                x < SIZE - 1 &&
-                z < SIZE - 1 &&
-                stamp[index] !== gen &&
-                (flags[index] & CollisionFlag.PL_WALK_SW) === 0 &&
-                (flags[CollisionMap.index(x + 1, z)] & CollisionFlag.PL_WALK_W) === CollisionFlag._OPEN &&
-                (flags[CollisionMap.index(x, z + 1)] & CollisionFlag.PL_WALK_S) === CollisionFlag._OPEN
-            ) {
-                stamp[index] = gen;
+            if (openE && openN && stamp[idx + SIZE + 1] !== gen && (flags[idx + SIZE + 1] & CollisionFlag.PL_WALK_SW) === 0) {
+                stamp[idx + SIZE + 1] = gen;
                 queue[tail++] = ((x + 1) << 16) | (z + 1);
             }
         }
 
         this.filledMap = map;
+        this.filledVersion = version ?? -1;
         this.filledX = srcX;
         this.filledZ = srcZ;
         this.valid = true;

@@ -1,5 +1,47 @@
 import Linkable from '#/datastruct/Linkable.js';
 
+const DONE: IteratorResult<never> = { value: undefined as never, done: true };
+const EMPTY_ITER: IterableIterator<never> = {
+    next() {
+        return DONE;
+    },
+    [Symbol.iterator]() {
+        return this;
+    }
+} as unknown as IterableIterator<never>;
+
+class LinkListIterator<T extends Linkable> implements IterableIterator<T> {
+    private readonly list: LinkList<T>;
+    private readonly reverse: boolean;
+    private started: boolean = false;
+    private savedCursor: Linkable | null = null;
+
+    constructor(list: LinkList<T>, reverse: boolean) {
+        this.list = list;
+        this.reverse = reverse;
+    }
+
+    [Symbol.iterator](): IterableIterator<T> {
+        return this;
+    }
+
+    next(): IteratorResult<T> {
+        let link: T | null;
+        if (!this.started) {
+            this.started = true;
+            link = this.reverse ? this.list.tail() : this.list.head();
+        } else {
+            this.list.cursor = this.savedCursor;
+            link = this.reverse ? this.list.prev() : this.list.next();
+        }
+        if (link === null) {
+            return DONE;
+        }
+        this.savedCursor = this.list.cursor;
+        return { value: link, done: false };
+    }
+}
+
 export default class LinkList<T extends Linkable> {
     private readonly sentinel: Linkable = new Linkable();
     public cursor: Linkable | null = null;
@@ -54,6 +96,10 @@ export default class LinkList<T extends Linkable> {
         return node;
     }
 
+    isEmpty(): boolean {
+        return this.sentinel.next === this.sentinel;
+    }
+
     tail(): T | null {
         const node: T | null = this.sentinel.prev as T | null;
         if (node === this.sentinel) {
@@ -94,19 +140,11 @@ export default class LinkList<T extends Linkable> {
         }
     }
 
-    *all(reverse = false): IterableIterator<T> {
-        if (reverse) {
-            for (let link = this.tail(); link !== null; link = this.prev()) {
-                const save = this.cursor;
-                yield link;
-                this.cursor = save;
-            }
-        } else {
-            for (let link = this.head(); link !== null; link = this.next()) {
-                const save = this.cursor;
-                yield link;
-                this.cursor = save;
-            }
+    all(reverse = false): IterableIterator<T> {
+        if (this.sentinel.next === this.sentinel) {
+            this.cursor = null;
+            return EMPTY_ITER;
         }
+        return new LinkListIterator(this, reverse);
     }
 }

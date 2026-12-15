@@ -4,10 +4,70 @@ export default class CollisionEngine {
     private static readonly ZONE_SIZE = 8;
     private static readonly ZONE_TILE_COUNT = CollisionEngine.ZONE_SIZE * CollisionEngine.ZONE_SIZE;
 
-    private readonly zones = new Map<number, Uint32Array>();
+    // 24-bit zoneIndex -> 12-bit hi (4096) x 12-bit lo (4096) sparse page table.
+    private readonly pages: ((Uint32Array | undefined)[] | undefined)[] = new Array(4096);
+    private count: number = 0;
+    private baseline: Map<number, Uint32Array> | null = null;
+    private dirtyZones: Set<number> | null = null;
 
     static zoneIndex(x: number, z: number, y: number): number {
         return ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+    }
+
+    freezeBaseline(): void {
+        const snap = new Map<number, Uint32Array>();
+        for (let hi = 0; hi < 4096; hi++) {
+            const page = this.pages[hi];
+            if (!page) continue;
+            const hiShift = hi << 12;
+            for (let lo = 0; lo < 4096; lo++) {
+                const zone = page[lo];
+                if (zone !== undefined) {
+                    snap.set(hiShift | lo, zone.slice());
+                }
+            }
+        }
+        this.baseline = snap;
+        this.dirtyZones = new Set<number>();
+    }
+
+    restoreBaseline(): boolean {
+        if (this.baseline === null || this.dirtyZones === null) {
+            return false;
+        }
+        const dirty = this.dirtyZones;
+        this.dirtyZones = null;
+        try {
+            for (const idx of dirty) {
+                const base = this.baseline.get(idx);
+                const hi = idx >>> 12;
+                const lo = idx & 0xfff;
+                if (base !== undefined) {
+                    let page = this.pages[hi];
+                    if (!page) {
+                        page = new Array(4096);
+                        this.pages[hi] = page;
+                    }
+                    let zone = page[lo];
+                    if (!zone) {
+                        zone = new Uint32Array(CollisionEngine.ZONE_TILE_COUNT);
+                        page[lo] = zone;
+                        this.count++;
+                    }
+                    zone.set(base);
+                } else {
+                    const page = this.pages[hi];
+                    if (page && page[lo] !== undefined) {
+                        page[lo] = undefined;
+                        this.count--;
+                    }
+                }
+            }
+            dirty.clear();
+        } finally {
+            this.dirtyZones = dirty;
+        }
+        return true;
     }
 
     private static tileIndex(x: number, z: number): number {
@@ -15,50 +75,85 @@ export default class CollisionEngine {
     }
 
     private allocateIfAbsentByIndex(zoneIndex: number): Uint32Array {
-        let zone = this.zones.get(zoneIndex);
+        if (this.dirtyZones !== null) {
+            this.dirtyZones.add(zoneIndex);
+        }
+        const hi = zoneIndex >>> 12;
+        let page = this.pages[hi];
+        if (!page) {
+            page = new Array(4096);
+            this.pages[hi] = page;
+        }
+        const lo = zoneIndex & 0xfff;
+        let zone = page[lo];
         if (!zone) {
             zone = new Uint32Array(CollisionEngine.ZONE_TILE_COUNT);
-            this.zones.set(zoneIndex, zone);
+            page[lo] = zone;
+            this.count++;
         }
         return zone;
     }
 
     allocateIfAbsent(x: number, z: number, y: number): void {
-        this.allocateIfAbsentByIndex(CollisionEngine.zoneIndex(x, z, y));
+        this.allocateIfAbsentByIndex(((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22));
     }
 
     deallocateIfPresent(x: number, z: number, y: number): void {
-        this.zones.delete(CollisionEngine.zoneIndex(x, z, y));
+        const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+        if (this.dirtyZones !== null) {
+            this.dirtyZones.add(idx);
+        }
+        const page = this.pages[idx >>> 12];
+        if (!page) {
+            return;
+        }
+        const lo = idx & 0xfff;
+        if (page[lo] !== undefined) {
+            page[lo] = undefined;
+            this.count--;
+        }
     }
 
     isZoneAllocated(x: number, z: number, y: number): boolean {
-        return this.zones.has(CollisionEngine.zoneIndex(x, z, y));
+        const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+        const page = this.pages[idx >>> 12];
+        return !!(page && page[idx & 0xfff] !== undefined);
     }
 
     get(x: number, z: number, y: number): number {
-        const zone = this.zones.get(CollisionEngine.zoneIndex(x, z, y));
-        return zone ? zone[CollisionEngine.tileIndex(x, z)] : CollisionFlag.NULL;
+        const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+        const page = this.pages[idx >>> 12];
+        if (!page) {
+            return CollisionFlag.NULL;
+        }
+        const zone = page[idx & 0xfff];
+        return zone ? zone[(x & 0x7) | ((z & 0x7) << 3)] : CollisionFlag.NULL;
     }
 
     isFlagged(x: number, z: number, y: number, masks: number): boolean {
-        const zone = this.zones.get(CollisionEngine.zoneIndex(x, z, y));
-        return !!zone && (zone[CollisionEngine.tileIndex(x, z)] & masks) !== CollisionFlag.OPEN;
+        const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+        const page = this.pages[idx >>> 12];
+        if (!page) {
+            return false;
+        }
+        const zone = page[idx & 0xfff];
+        return !!zone && (zone[(x & 0x7) | ((z & 0x7) << 3)] & masks) !== CollisionFlag.OPEN;
     }
 
     set(x: number, z: number, y: number, mask: number): void {
-        const zone = this.allocateIfAbsentByIndex(CollisionEngine.zoneIndex(x, z, y));
-        zone[CollisionEngine.tileIndex(x, z)] = mask >>> 0;
+        const zone = this.allocateIfAbsentByIndex(((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22));
+        zone[(x & 0x7) | ((z & 0x7) << 3)] = mask >>> 0;
     }
 
     add(x: number, z: number, y: number, mask: number): void {
-        const zone = this.allocateIfAbsentByIndex(CollisionEngine.zoneIndex(x, z, y));
-        const tile = CollisionEngine.tileIndex(x, z);
+        const zone = this.allocateIfAbsentByIndex(((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22));
+        const tile = (x & 0x7) | ((z & 0x7) << 3);
         zone[tile] = (zone[tile] | mask) >>> 0;
     }
 
     remove(x: number, z: number, y: number, mask: number): void {
-        const zone = this.allocateIfAbsentByIndex(CollisionEngine.zoneIndex(x, z, y));
-        const tile = CollisionEngine.tileIndex(x, z);
+        const zone = this.allocateIfAbsentByIndex(((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22));
+        const tile = (x & 0x7) | ((z & 0x7) << 3);
         zone[tile] = (zone[tile] & ~mask) >>> 0;
     }
 
@@ -119,18 +214,60 @@ export default class CollisionEngine {
     }
 
     zoneCount(): number {
-        return this.zones.size;
+        return this.count;
+    }
+
+    moveSquare(oldX: number, oldZ: number, oldY: number, newX: number, newZ: number, newY: number, size: number, mask: number): void {
+        if (size === 1) {
+            const oldIdx = ((oldX >> 3) & 0x7ff) | (((oldZ >> 3) & 0x7ff) << 11) | ((oldY & 0x3) << 22);
+            const newIdx = ((newX >> 3) & 0x7ff) | (((newZ >> 3) & 0x7ff) << 11) | ((newY & 0x3) << 22);
+            const oldTile = (oldX & 0x7) | ((oldZ & 0x7) << 3);
+            const newTile = (newX & 0x7) | ((newZ & 0x7) << 3);
+            const invMask = ~mask;
+            if (oldIdx === newIdx) {
+                const zone = this.allocateIfAbsentByIndex(oldIdx);
+                zone[oldTile] = (zone[oldTile] & invMask) >>> 0;
+                zone[newTile] = (zone[newTile] | mask) >>> 0;
+            } else {
+                const oldZone = this.allocateIfAbsentByIndex(oldIdx);
+                oldZone[oldTile] = (oldZone[oldTile] & invMask) >>> 0;
+                const newZone = this.allocateIfAbsentByIndex(newIdx);
+                newZone[newTile] = (newZone[newTile] | mask) >>> 0;
+            }
+            return;
+        }
+        this.changeSquare(oldX, oldZ, oldY, size, mask, false);
+        this.changeSquare(newX, newZ, newY, size, mask, true);
+    }
+
+    ensureSquare(x: number, z: number, y: number, size: number, mask: number): void {
+        if (size === 1) {
+            const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+            const zone = this.allocateIfAbsentByIndex(idx);
+            const tile = (x & 0x7) | ((z & 0x7) << 3);
+            if ((zone[tile] & mask) !== mask) {
+                zone[tile] = (zone[tile] | mask) >>> 0;
+            }
+            return;
+        }
+        this.changeSquare(x, z, y, size, mask, true);
     }
 
     private changeSquare(x: number, z: number, y: number, size: number, mask: number, add: boolean): void {
-        const area = size * size;
-        for (let index = 0; index < area; index++) {
-            const dx = x + (index % size);
-            const dz = z + ((index / size) | 0);
-            if (add) {
-                this.add(dx, dz, y, mask);
-            } else {
-                this.remove(dx, dz, y, mask);
+        if (size === 1) {
+            const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+            const zone = this.allocateIfAbsentByIndex(idx);
+            const tile = (x & 0x7) | ((z & 0x7) << 3);
+            zone[tile] = (add ? zone[tile] | mask : zone[tile] & ~mask) >>> 0;
+            return;
+        }
+        for (let dx = 0; dx < size; dx++) {
+            for (let dz = 0; dz < size; dz++) {
+                if (add) {
+                    this.add(x + dx, z + dz, y, mask);
+                } else {
+                    this.remove(x + dx, z + dz, y, mask);
+                }
             }
         }
     }

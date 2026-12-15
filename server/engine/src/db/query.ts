@@ -14,15 +14,16 @@ let dialect: Dialect;
 // telemetry compaction during a post-deploy reconnect storm) starves login queries and
 // players see "login server offline". WAL adds db.sqlite-wal/-shm files; file-copy
 // backups must checkpoint first (sqlite3 db.sqlite ".backup out.db").
-const SQLITE_PRAGMAS = "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 10000;";
+const SQLITE_PRAGMAS = "PRAGMA busy_timeout = 10000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;";
 
 if (Environment.db.backend === 'sqlite') {
+    const dbPath = process.env.DB_SQLITE_PATH?.trim() || 'db.sqlite';
     // rs-sdk: Bun has no node:sqlite — pick the dialect for the active runtime.
     if (typeof Bun !== 'undefined') {
         const { BunSqliteDialect } = await import('#/db/dialect/BunSqliteDialect.js');
         const { Database } = await import('bun:sqlite');
 
-        const database = new Database('db.sqlite');
+        const database = new Database(dbPath);
         database.exec(SQLITE_PRAGMAS);
         dialect = new BunSqliteDialect({
             database
@@ -31,7 +32,7 @@ if (Environment.db.backend === 'sqlite') {
         const { NodeSqliteDialect } = await import('#/db/dialect/NodeSqliteDialect.js');
         const { DatabaseSync } = await import('node:sqlite');
 
-        const database = new DatabaseSync('db.sqlite');
+        const database = new DatabaseSync(dbPath);
         database.exec(SQLITE_PRAGMAS);
         dialect = new NodeSqliteDialect({
             database

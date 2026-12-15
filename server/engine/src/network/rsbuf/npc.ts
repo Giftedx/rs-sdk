@@ -26,6 +26,7 @@ export class Npc {
     graphicHeight = -1;
     graphicDelay = -1;
     observers = 0;
+    dirty = false;
 
     constructor(
         readonly nid: number,
@@ -53,4 +54,34 @@ export class Npc {
         this.graphicHeight = -1;
         this.graphicDelay = -1;
     }
+}
+
+const OBSERVED_NPCS = new Set<number>();
+const EMPTY_NIDS: number[] = [];
+
+export function incNpcObservers(npc: Npc): void {
+    if (npc.observers++ === 0) {
+        OBSERVED_NPCS.add(npc.nid);
+    }
+}
+
+export function decNpcObservers(npc: Npc): void {
+    if (npc.observers > 0 && --npc.observers === 0) {
+        OBSERVED_NPCS.delete(npc.nid);
+    }
+}
+
+export function clearObservedNpc(nid: number): void {
+    OBSERVED_NPCS.delete(nid);
+}
+
+export function getObservedNpcIds(): number[] {
+    if (OBSERVED_NPCS.size === 0) {
+        return EMPTY_NIDS;
+    }
+    const ids = Array.from(OBSERVED_NPCS);
+    if (ids.length > 1) {
+        ids.sort((a, b) => a - b);
+    }
+    return ids;
 }

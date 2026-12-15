@@ -1,6 +1,7 @@
 import { CoordGrid } from './coord.js';
 import { ZoneMap } from './grid.js';
-import { Npc } from './npc.js';
+import { clearObservedNpc, decNpcObservers, getObservedNpcIds, Npc } from './npc.js';
+export { getObservedNpcIds };
 import { NpcInfoEncoder, PlayerInfoEncoder } from './info.js';
 import { Player, Chat, ExactMove } from './player.js';
 import { NpcInfoProt, PlayerInfoProt } from './prot.js';
@@ -13,6 +14,8 @@ const PLAYER_RENDERER = new PlayerRenderer();
 const PLAYER_INFO = new PlayerInfoEncoder();
 
 const NPCS: Array<Npc | null> = Array<Npc | null>(16384).fill(null);
+const DIRTY_PLAYERS: Player[] = [];
+const DIRTY_NPCS: Npc[] = [];
 const NPC_RENDERER = new NpcRenderer();
 const NPC_INFO = new NpcInfoEncoder();
 
@@ -116,6 +119,10 @@ export function computePlayer(
     player.exactMove = exactMove;
 
     PLAYER_RENDERER.computeInfo(player);
+    if (!player.dirty) {
+        player.dirty = true;
+        DIRTY_PLAYERS.push(player);
+    }
 
     const list = PLAYER_GRID.get(player.coord.packed);
     if (list) {
@@ -156,7 +163,7 @@ export function removePlayer(pid: number): void {
         for (const nid of player.build.npcs.iter()) {
             const npc = NPCS[nid];
             if (npc) {
-                npc.observers = Math.max(npc.observers - 1, 0);
+                decNpcObservers(npc);
             }
         }
         player.build.cleanup();
@@ -212,20 +219,24 @@ export function computeNpc(
         return;
     }
 
-    const coord = CoordGrid.from(x, y, z);
-    if (coord.packed !== npc.coord.packed && (CoordGrid.zone(coord.x()) !== CoordGrid.zone(npc.coord.x()) || CoordGrid.zone(coord.z()) !== CoordGrid.zone(npc.coord.z()) || coord.y() !== npc.coord.y())) {
-        ZONE_MAP.zone(npc.coord.x(), npc.coord.y(), npc.coord.z()).removeNpc(nid);
-        ZONE_MAP.zone(coord.x(), coord.y(), coord.z()).addNpc(nid);
+    const packed = ((z & 0x3fff) | ((x & 0x3fff) << 14) | ((y & 0x3) << 28)) >>> 0;
+    if (packed !== npc.coord.packed) {
+        const coord = new CoordGrid(packed);
+        if (CoordGrid.zone(x) !== CoordGrid.zone(npc.coord.x()) || CoordGrid.zone(z) !== CoordGrid.zone(npc.coord.z()) || y !== npc.coord.y()) {
+            ZONE_MAP.zone(npc.coord.x(), npc.coord.y(), npc.coord.z()).removeNpc(nid);
+            ZONE_MAP.zone(x, y, z).addNpc(nid);
+        }
+        npc.coord = coord;
     }
 
     npc.ntype = ntype;
-    npc.coord = coord;
     npc.tele = tele;
     npc.jump = jump;
     npc.runDir = runDir;
     npc.walkDir = walkDir;
     npc.active = active;
-    npc.masks = masks >>> 0;
+    const uMasks = masks >>> 0;
+    npc.masks = uMasks;
     npc.faceEntity = faceEntity;
     npc.faceX = faceX;
     npc.faceZ = faceZ;
@@ -244,7 +255,20 @@ export function computeNpc(
     npc.graphicHeight = graphicHeight;
     npc.graphicDelay = graphicDelay;
 
-    NPC_RENDERER.computeInfo(npc);
+    if (uMasks !== 0) {
+        NPC_RENDERER.computeInfo(npc);
+    }
+
+    if (!npc.dirty && (
+        uMasks !== 0 || tele || jump || runDir !== -1 || walkDir !== -1 ||
+        faceX !== -1 || faceZ !== -1 ||
+        damageTaken !== -1 || damageType !== -1 || damageTaken2 !== -1 || damageType2 !== -1 ||
+        currentHitpoints !== -1 || baseHitpoints !== -1 || animId !== -1 || animDelay !== -1 ||
+        say != null || graphicId !== -1 || graphicHeight !== -1 || graphicDelay !== -1
+    )) {
+        npc.dirty = true;
+        DIRTY_NPCS.push(npc);
+    }
 }
 
 export function npcInfo(pos: number, pid: number, dx: number, dz: number, rebuild: boolean): Uint8Array {
@@ -272,6 +296,7 @@ export function removeNpc(nid: number): void {
         return;
     }
 
+    clearObservedNpc(nid);
     const npc = NPCS[nid];
     if (npc) {
         ZONE_MAP.zone(npc.coord.x(), npc.coord.y(), npc.coord.z()).removeNpc(nid);
@@ -299,12 +324,19 @@ export function cleanup(): void {
     PLAYER_RENDERER.removeTemporary();
     NPC_RENDERER.removeTemporary();
 
-    for (const player of PLAYERS) {
-        player?.cleanup();
+    for (let i = 0; i < DIRTY_PLAYERS.length; i++) {
+        const player = DIRTY_PLAYERS[i];
+        player.dirty = false;
+        player.cleanup();
     }
-    for (const npc of NPCS) {
-        npc?.cleanup();
+    DIRTY_PLAYERS.length = 0;
+
+    for (let i = 0; i < DIRTY_NPCS.length; i++) {
+        const npc = DIRTY_NPCS[i];
+        npc.dirty = false;
+        npc.cleanup();
     }
+    DIRTY_NPCS.length = 0;
 }
 
 export function cleanupPlayerBuildArea(pid: number): void {

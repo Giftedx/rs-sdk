@@ -584,25 +584,7 @@ export class LiteClient {
      * parks the bot one tile off and the server answers "I can't reach that!".
      */
     locSceneInfo(sceneX: number, sceneZ: number, locId: number): { shape: number; angle: number } | null {
-        const level = this.minusedlevel;
-        const typecodes = [
-            this.world.wallType(level, sceneX, sceneZ),
-            this.world.decorType(level, sceneZ, sceneX), // (level, z, x) - matches World
-            this.world.sceneType(level, sceneX, sceneZ),
-            this.world.gdType(level, sceneX, sceneZ)
-        ];
-
-        for (const typecode of typecodes) {
-            if (typecode === 0 || ((typecode >> 14) & 0x7fff) !== locId) {
-                continue;
-            }
-            const info = this.world.typeCode2(level, sceneX, sceneZ, typecode);
-            if (info === -1) {
-                continue;
-            }
-            return { shape: info & 0x1f, angle: (info >> 6) & 0x3 };
-        }
-        return null;
+        return this.world.locShapeAngle(this.minusedlevel, sceneX, sceneZ, locId);
     }
 
     /**

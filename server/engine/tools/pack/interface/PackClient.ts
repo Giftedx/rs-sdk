@@ -42,7 +42,9 @@ export function packClientInterface(cache: FileStream, modelFlags: number[]) {
     }
 
     const packed = fs.readFileSync('data/pack/client/interface');
-    if (Environment.build.verify && !Packet.checkcrc(packed, 0, packed.length, 123011849)) {
+    // rs-sdk adds 754 GE components (40000..40753) and a 576-slot bank (upstream 3e86cdb01); the stock CRC is 123011849.
+    // Fixed fork CRC: do not refresh from generated or cached bytes at runtime.
+    if (Environment.build.verify && !Packet.checkcrc(packed, 0, packed.length, -2061897102)) {
         throw new Error('interface checksum mismatch!\nYou can disable this safety check by setting BUILD_VERIFY=false');
     }
 

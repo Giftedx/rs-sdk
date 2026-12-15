@@ -1,3 +1,4 @@
+import '#/simseed.js'; // first: replaces Math.random before any module draws from it
 import fs from 'fs';
 import { Worker } from 'worker_threads';
 
@@ -48,7 +49,9 @@ await startWeb();
 await startManagementWeb();
 
 register.setDefaultLabels({ nodeId: Environment.node.id });
-collectDefaultMetrics({ register });
+// Lockstep sim (SIM_LOCKSTEP=1, a local practice engine only): no process metrics. Their setup probes
+// v8.getHeapSpaceStatistics(), which on Bun walks the loaded world heap: about 175 ms of each engine start.
+if (process.env.SIM_LOCKSTEP !== '1') collectDefaultMetrics({ register });
 
 let exiting = false;
 function safeExit() {

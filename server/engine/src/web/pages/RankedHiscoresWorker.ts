@@ -7,9 +7,10 @@ startMemoryDiagnostics('rankings');
 
 // The general SQLite adapter logs errors and returns empty rows. Rankings must
 // propagate failures instead, so an unavailable DB cannot erase a good snapshot.
+const dbPath = process.env.DB_SQLITE_PATH?.trim() || 'db.sqlite';
 const sqlite = Environment.db.backend !== 'sqlite' ? null : typeof Bun !== 'undefined'
-    ? new (await import('bun:sqlite')).Database('db.sqlite', { readonly: true })
-    : new (await import('node:sqlite')).DatabaseSync('db.sqlite', { readOnly: true });
+    ? new (await import('bun:sqlite')).Database(dbPath, { readonly: true })
+    : new (await import('node:sqlite')).DatabaseSync(dbPath, { readOnly: true });
 sqlite?.exec('PRAGMA busy_timeout = 5000');
 
 parentPort!.on('message', async ({ id, profile, category }) => {

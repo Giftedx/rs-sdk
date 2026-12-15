@@ -10,6 +10,10 @@ abstract class EntityList<T extends Entity> extends Array<T | undefined> {
 
     // runtime
     protected lastUsedIndex: number = 0;
+    private activeVersion: number = 0;
+    private activeCacheVersion: number = -1;
+    private activeCache: T[] = [];
+    private activeIds: Int32Array = new Int32Array(0);
 
     protected constructor(size: number, indexPadding: number) {
         super(size);
@@ -46,6 +50,65 @@ abstract class EntityList<T extends Entity> extends Array<T | undefined> {
         }
     }
 
+    prepareActiveCache(): T[] {
+        if (this.activeCacheVersion !== this.activeVersion) {
+            const cache: T[] = [];
+            const idsArr: number[] = [];
+            const ids = this.ids;
+            for (let id = 0; id < ids.length; id++) {
+                const index = ids[id];
+                if (index === -1) {
+                    continue;
+                }
+                const entity = this[index];
+                if (typeof entity === 'undefined') {
+                    continue;
+                }
+                cache.push(entity);
+                idsArr.push(id);
+            }
+            this.activeCache = cache;
+            this.activeIds = Int32Array.from(idsArr);
+            this.activeCacheVersion = this.activeVersion;
+        }
+        return this.activeCache;
+    }
+
+    getActiveVersion(): number {
+        return this.activeVersion;
+    }
+
+    getActiveIds(): Int32Array {
+        return this.activeIds;
+    }
+
+    getSlotIds(): Int32Array {
+        return this.ids;
+    }
+
+    forEachActive(fn: (entity: T) => void): void {
+        const cache = this.prepareActiveCache();
+        const v = this.activeVersion;
+        const cachedIds = this.activeIds;
+        for (let i = 0; i < cache.length; i++) {
+            fn(cache[i]);
+            if (this.activeVersion !== v) {
+                const ids = this.ids;
+                for (let id = cachedIds[i] + 1; id < ids.length; id++) {
+                    const index = ids[id];
+                    if (index === -1) {
+                        continue;
+                    }
+                    const entity = this[index];
+                    if (typeof entity !== 'undefined') {
+                        fn(entity);
+                    }
+                }
+                return;
+            }
+        }
+    }
+
     get count(): number {
         return Math.max(this.length - this.free.size, 0);
     }
@@ -73,6 +136,7 @@ abstract class EntityList<T extends Entity> extends Array<T | undefined> {
         this.ids[id] = index;
         this[index] = entity;
         this.lastUsedIndex = id;
+        this.activeVersion++;
     }
 
     remove(id: number): void {
@@ -85,6 +149,7 @@ abstract class EntityList<T extends Entity> extends Array<T | undefined> {
             this.ids[id] = -1;
             this.free.add(index);
             delete this[index];
+            this.activeVersion++;
         }
     }
 
@@ -95,6 +160,7 @@ abstract class EntityList<T extends Entity> extends Array<T | undefined> {
         for (let i: number = 0; i < this.ids.length; i++) {
             this.free.add(i);
         }
+        this.activeVersion++;
     }
 }
 

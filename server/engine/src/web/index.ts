@@ -88,7 +88,7 @@ export async function startWeb() {
         },
         // Loopback never compresses. The public worker owns compression and socket
         // I/O; spectator extraction remains on the tick thread before mask cleanup.
-        websocket: { ...websocketHandlers, perMessageDeflate: offThread ? false : true }
+        websocket: { ...websocketHandlers, perMessageDeflate: (offThread || process.env.SIM_LOCKSTEP === '1') ? false : true }
     });
     if (offThread) await startWebTransport({
         port: Environment.WEB_PORT,
