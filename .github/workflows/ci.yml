@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 
@@ -18,16 +19,13 @@ jobs:
         with:
           bun-version: 1.3.14
 
-      - name: Install root dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Install webclient dependencies
-        working-directory: server/webclient
-        run: bun install --frozen-lockfile
-
-      - name: Install engine dependencies
-        working-directory: server/engine
-        run: bun install --frozen-lockfile
+      - name: Install locked dependencies in parallel
+        run: |
+          bun -e '
+            const results = await Promise.all([".", "server/webclient", "server/engine"].map(cwd =>
+              Bun.spawn(["bun", "install", "--frozen-lockfile"], { cwd, stdout: "inherit", stderr: "inherit" }).exited));
+            if (results.some(code => code !== 0)) process.exit(1);
+          '
 
       - name: Build game content for compiled-script regression tests
         working-directory: server/engine
