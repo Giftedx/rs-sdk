@@ -17,7 +17,8 @@
 import { mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
-import { gunzipSync, unzipSync } from 'fflate';
+import { unzipSync } from 'fflate';
+import { unpackOnDemand } from '#/io/unpackOnDemand.js';
 
 import JagFile from '#/io/JagFile.js';
 import Packet from '#/io/Packet.js';
@@ -206,14 +207,14 @@ export class LocIndex {
 
             const locEntry = zip[`4.${locFile}`];
             if (locEntry) {
-                decodeLocFile(gunzipSync(locEntry), baseX, baseZ, keysBySection, valuesBySection);
+                decodeLocFile(unpackOnDemand(locEntry), baseX, baseZ, keysBySection, valuesBySection);
             } else {
                 missingLoc++;
             }
 
             const landEntry = zip[`4.${landFile}`];
             if (landEntry) {
-                decodeLandFile(gunzipSync(landEntry), baseX, baseZ, keysBySection[FLAGS_SECTION], valuesBySection[FLAGS_SECTION]);
+                decodeLandFile(unpackOnDemand(landEntry), baseX, baseZ, keysBySection[FLAGS_SECTION], valuesBySection[FLAGS_SECTION]);
             } else {
                 missingLand++;
             }

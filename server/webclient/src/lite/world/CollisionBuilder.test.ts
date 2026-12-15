@@ -155,13 +155,13 @@ function oracle(
     for (const [mx, mz, ox, oz] of squares) {
         const entry = lookup(zip, landFile.get((mx << 8) + mz));
         if (entry) {
-            build.loadGround(gunzipSync(entry), baseX, baseZ, ox, oz);
+            build.loadGround(gunzipSync(entry.subarray(0, -2)), baseX, baseZ, ox, oz);
         }
     }
     for (const [mx, mz, ox, oz] of squares) {
         const entry = lookup(zip, locFile.get((mx << 8) + mz));
         if (entry) {
-            build.loadLocations(gunzipSync(entry), ox, oz, null, maps);
+            build.loadLocations(gunzipSync(entry.subarray(0, -2)), ox, oz, null, maps);
         }
     }
     build.finishBuild(null, maps);
