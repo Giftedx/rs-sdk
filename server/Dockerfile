@@ -16,10 +16,10 @@ COPY server/engine/package.json server/engine/bun.lock /opt/server/engine/
 COPY server/gateway/package.json server/gateway/bun.lock /opt/server/gateway/
 COPY server/webclient/package.json server/webclient/bun.lock /opt/server/webclient/
 
-# Install engine deps with bun cache mount
+# The entrypoint runs Prisma from the engine devDependencies before boot.
 WORKDIR /opt/server/engine
 RUN --mount=type=cache,target=/root/.bun/install/cache \
-    bun install
+    NODE_ENV=development bun install --frozen-lockfile
 
 # Install gateway deps with bun cache mount
 WORKDIR /opt/server/gateway

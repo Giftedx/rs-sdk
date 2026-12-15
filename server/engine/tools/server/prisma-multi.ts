@@ -1,20 +1,21 @@
 import child_process from 'child_process';
-import path from 'path';
+import { fileURLToPath } from 'node:url';
 
 import { getDatabaseUrl, loadWorldConfig } from '#/util/WorldConfig.js';
 
 const args = process.argv.slice(2);
 
-if (!args.some(arg => arg === '--schema' || arg.startsWith('--schema='))) {
-    args.push('--schema', 'prisma/multiworld/schema.prisma');
+if (!args.some(arg => arg === '--config' || arg.startsWith('--config='))) {
+    args.push('--config', 'prisma/multiworld/prisma.config.ts');
 }
 
 const config = loadWorldConfig();
 const databaseUrl = getDatabaseUrl(config);
 
-const prismaCli = path.join(process.cwd(), 'node_modules', 'prisma', 'build', 'index.js');
+const prismaCli = fileURLToPath(new URL('./build/index.js', import.meta.resolve('prisma/package.json')));
 
 const result = child_process.spawnSync(process.execPath, [prismaCli, ...args], {
+    windowsHide: true,
     stdio: 'inherit',
     env: {
         ...process.env,

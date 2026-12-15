@@ -1,14 +1,14 @@
 generator kysely {
     provider = "prisma-kysely"
 
-    output       = "../../src/db"
+    // The engine shares hand-maintained declarations across both backends.
+    output       = "../../out/multiworld"
     fileName     = "types.ts"
     enumFileName = "enums.ts"
 }
 
 datasource db {
     provider = "mysql"
-    url      = env("DATABASE_URL")
 }
 
 model ipban {

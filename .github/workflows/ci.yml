@@ -27,6 +27,10 @@ jobs:
             if (results.some(code => code !== 0)) process.exit(1);
           '
 
+      - name: Check engine schema generation and SQLite migrations
+        working-directory: server/engine
+        run: bun test test/prisma.test.ts
+
       - name: Build game content for compiled-script regression tests
         working-directory: server/engine
         env:

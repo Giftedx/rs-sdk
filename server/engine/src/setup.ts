@@ -1,6 +1,5 @@
 import { spawn } from 'child_process';
 import http, { type IncomingMessage, type ServerResponse } from 'http';
-import path from 'path';
 import { Readable } from 'stream';
 import type { ReadableStream as NodeReadableStream } from 'stream/web';
 
@@ -8,7 +7,7 @@ import ejs from 'ejs';
 import { register } from 'prom-client';
 
 import Environment from '#/util/Environment.js';
-import { createDefaultWorldConfig, getDatabaseUrl, loadWorldConfig, normalizeWorldConfig, saveWorldConfig } from '#/util/WorldConfig.js';
+import { createDefaultWorldConfig, loadWorldConfig, normalizeWorldConfig, saveWorldConfig } from '#/util/WorldConfig.js';
 import { printInfo } from '#/util/Logger.js';
 import kleur from 'kleur';
 
@@ -54,6 +53,7 @@ async function runProcess(command: string, args: string[], env: NodeJS.ProcessEn
     return await new Promise((resolve, reject) => {
         const child = spawn(command, args, {
             cwd: process.cwd(),
+            windowsHide: true,
             env,
             stdio: ['ignore', 'pipe', 'pipe']
         });
@@ -74,21 +74,12 @@ async function runProcess(command: string, args: string[], env: NodeJS.ProcessEn
 }
 
 async function runSetupMigration(backend: string): Promise<void> {
-    const config = loadWorldConfig();
-    const schema = backend === 'sqlite' ? 'prisma/singleworld/schema.prisma' : 'prisma/multiworld/schema.prisma';
-    const prismaCli = path.join(process.cwd(), 'node_modules', 'prisma', 'build', 'index.js');
-    const command = process.execPath;
-    const args = [prismaCli, 'migrate', 'deploy', '--schema', schema];
-    let env = process.env;
-    if (backend !== 'sqlite') {
-        env = {
-            ...process.env,
-            DATABASE_URL: getDatabaseUrl(config)
-        };
-    }
+    const command = process.versions.bun ? process.execPath : 'bun';
+    const script = backend === 'sqlite' ? 'sqlite:migrate' : 'db:migrate';
+    const args = ['run', script];
 
-    printInfo(`Running ${backend === 'sqlite' ? 'sqlite:migrate' : 'db:migrate'}...`);
-    const result = await runProcess(command, args, env);
+    printInfo(`Running ${script}...`);
+    const result = await runProcess(command, args);
 
     if (result.code !== 0) {
         const tail = tailLines(result.output, 40);
