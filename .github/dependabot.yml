@@ -1,0 +1,30 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 5
+    groups:
+      compatible-github-actions:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "bun"
+    directories:
+      - "/"
+      - "/server/engine"
+      - "/server/gateway"
+      - "/server/webclient"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 5
+    groups:
+      compatible-bun:
+        update-types: ["minor", "patch"]
+  - package-ecosystem: "docker"
+    directory: "/server"
+    schedule:
+      interval: "daily"
+    open-pull-requests-limit: 5
+    groups:
+      compatible-docker:
+        update-types: ["minor", "patch"]
