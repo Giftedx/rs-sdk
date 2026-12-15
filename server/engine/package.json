@@ -42,7 +42,7 @@
     "@jimp/plugin-quantize": "1.6.1",
     "@lostcityrs/runescript": "0.9.7",
     "bcrypt-ts": "9.0.3",
-    "ejs": "6.0.1",
+    "ejs": "7.0.2",
     "fflate": "0.8.4",
     "jimp": "1.6.1",
     "kleur": "4.1.5",
