@@ -74,7 +74,7 @@ async function runProcess(command: string, args: string[], env: NodeJS.ProcessEn
 }
 
 async function runSetupMigration(backend: string): Promise<void> {
-    const command = typeof Bun !== 'undefined' ? process.execPath : 'bun';
+    const command = process.versions.bun ? process.execPath : 'bun';
     const script = backend === 'sqlite' ? 'sqlite:migrate' : 'db:migrate';
     const args = ['run', script];
 
