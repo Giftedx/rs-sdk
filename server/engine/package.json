@@ -42,7 +42,7 @@
     "@isaacs/ttlcache": "2.1.5",
     "@jimp/js-png": "2.3.0",
     "@jimp/plugin-quantize": "2.3.0",
-    "@lostcityrs/runescript": "0.9.7",
+    "@lostcityrs/runescript": "0.9.8",
     "bcrypt-ts": "9.0.3",
     "ejs": "7.0.2",
     "fflate": "0.8.4",
