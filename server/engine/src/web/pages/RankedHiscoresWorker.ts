@@ -1,7 +1,9 @@
 import { parentPort } from 'node:worker_threads';
+import { sql } from 'kysely';
 import { db } from '#/db/query.js';
 import Environment from '#/util/Environment.js';
 import { startMemoryDiagnostics } from '#/util/MemoryDiagnostics.js';
+import { RELOG_PENALTY_TICKS } from '#/util/Playtime.js';
 
 startMemoryDiagnostics('rankings');
 
@@ -16,11 +18,13 @@ sqlite?.exec('PRAGMA busy_timeout = 5000');
 parentPort!.on('message', async ({ id, profile, category, ironman }) => {
     try {
         const table = category === 0 ? 'hiscore_large' : 'hiscore';
+        // chargedPlaytime() in SQL. It sorts without an index: ~0.2 s for 180k rows, off the main thread.
+        const playtime = sql<number>`${sql.ref(`${table}.playtime`)} + ${sql.ref(`${table}.relogs`)} * ${sql.lit(RELOG_PENALTY_TICKS)}`;
         let query = db.selectFrom(table).innerJoin('account', 'account.id', `${table}.account_id`)
-            .select(['account.username', `${table}.level`, `${table}.playtime`])
+            .select(['account.username', `${table}.level`, playtime.as('playtime')])
             .where(`${table}.profile`, '=', profile).where(`${table}.type`, '=', category)
             .where('account.staffmodlevel', '<=', 1)
-            .orderBy(`${table}.level`, 'desc').orderBy(`${table}.playtime`, 'asc');
+            .orderBy(`${table}.level`, 'desc').orderBy(playtime, 'asc');
         if (ironman) {
             query = query
                 .innerJoin('account_ironman', join =>

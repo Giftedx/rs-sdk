@@ -239,8 +239,9 @@ const ServerOps: CommandHandlers = {
                 }
                 for (const loc of zone.getAllLocsUnsafe()) {
                     const type = check(loc.type, LocTypeValid);
+                    const type2 = check(loc.type2, LocTypeValid); // loc_change can leave the base and current types with different active values
 
-                    if (type.active !== 1) {
+                    if (type.active !== 1 && type2.active !== 1) {
                         continue;
                     }
 
