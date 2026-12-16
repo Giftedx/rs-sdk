@@ -38,6 +38,11 @@ export type friendlist = {
     profile: Generated<string>;
     created: Generated<Timestamp>;
 };
+export type account_relogs = {
+    account_id: number;
+    profile: Generated<string>;
+    relogs: number;
+};
 export type hiscore = {
     account_id: number;
     profile: Generated<string>;
@@ -46,6 +51,7 @@ export type hiscore = {
     value: number;
     playtime: Generated<number>;
     playtime_ms: Generated<number>;
+    relogs: Generated<number>;
     date: Generated<Timestamp>;
 };
 export type hiscore_large = {
@@ -56,6 +62,7 @@ export type hiscore_large = {
     value: number;
     playtime: Generated<number>;
     playtime_ms: Generated<number>;
+    relogs: Generated<number>;
     date: Generated<Timestamp>;
 };
 export type ignorelist = {
@@ -179,6 +186,7 @@ export type player_skills_log = {
 export type DB = {
     account: account;
     account_ironman: account_ironman;
+    account_relogs: account_relogs;
     account_login: account_login;
     friendlist: friendlist;
     hiscore: hiscore;

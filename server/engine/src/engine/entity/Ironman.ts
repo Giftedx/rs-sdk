@@ -16,6 +16,11 @@ export const IRONMAN_SAVE_TAG = 0x49524f4e;
 /** Tag + eligible + reason + two counters. */
 export const IRONMAN_SAVE_BYTES = 14;
 
+/** Tags the optional relog block that follows the Iron Man one ('RLOG'). */
+export const RELOG_SAVE_TAG = 0x524c4f47;
+/** Tag + relog total + relogs at each of the 21 level stamps. */
+export const RELOG_SAVE_BYTES = 4 + 4 + 21 * 4;
+
 /**
  * Shield of Arrav and Heroes' Quest cannot be finished without another player, so handing over
  * exactly these items never costs eligibility.

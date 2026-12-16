@@ -12,6 +12,11 @@ is kept as the previous era's backup). The systematic
 audit (compare the mods commits between old and new vendor branches, file-level + added-line
 survival) is described in the project memory; this file is the human-readable checklist.
 
+**Last upstream sync: 2026-12-16**, reviewed up to Engine-TS `c9fa180d`, Content `e2dd10756`,
+Client-TS `55331b2`. Some commits were deliberately skipped (new pack pipeline, compiler 0.9.8,
+client renames that swap `gsmart`/`gsmarts`): see `docs/upstream-sync-2026-12-16.md` before the
+next sync.
+
 ---
 
 ## Engine (`server/engine/`)
@@ -171,6 +176,14 @@ survival) is described in the project memory; this file is the human-readable ch
       on every logout pushed maxed players down for continuing to play. Quest points (type 100,
       `updateQuestHiscore()`) follows the same rule.
       Verify: `grep -n "existing.level === totalLevel ? existing.playtime" src/server/login/LoginServer.ts`
+- [ ] **Hiscore relog penalty** — relogging wipes action cooldowns and stops the playtime clock, so every
+      board ranks and shows `playtime + relogs * RELOG_PENALTY_TICKS` (6, `src/util/Playtime.ts`).
+      `Player.relogs` counts logins after the first (`World.processLogins`; not takeovers/reconnects), is
+      stamped per level-up like `levelPlaytime`, saved in a second tagged block after the Iron Man one
+      (`RELOG_SAVE_TAG`) and stored raw in `hiscore(_large).relogs` (migration
+      `20261216000000_hiscore_relogs`). Relogs from before 2026-12-16 live in `account_relogs` (migration
+      `20261216010000_account_relogs`), filled once from the session logs along with the existing rows.
+      Verify: `bun test test/level-playtime.test.ts test/ironman.test.ts`
 - [ ] **Worker-thread crash hardening** — `src/server/InternalClient.ts` uses persistent
       `.on('close'/'error')` handlers instead of `.once()` (a second ws error after a
       successful open was an unhandled EventEmitter 'error' that killed the worker → every

@@ -3,6 +3,7 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 
 import * as bcrypt from 'bcrypt-ts';
+import { sql } from 'kysely';
 import { WebSocket, WebSocketServer } from 'ws';
 
 import { db, toDbDate } from '#/db/query.js';
@@ -99,16 +100,24 @@ function hiscoreEligible(account: HiscoreAccount | undefined): account is Hiscor
     return true;
 }
 
+// Relogs made before saves counted them, filled in once from the session logs. Only needed when
+// a row records a new level.
+async function relogsBeforeCounting(account: HiscoreAccount, profile: string): Promise<number> {
+    const row = await db.selectFrom('account_relogs').select('relogs').where('account_id', '=', account.id).where('profile', '=', profile).executeTakeFirst();
+    return row?.relogs ?? 0;
+}
+
 export async function updateHiscores(account: HiscoreAccount | undefined, player: Player, profile: string) {
     if (!hiscoreEligible(account)) return;
 
-    const insert = [];
-    const update = [];
+    const insert: { account_id: number; profile: string; type: number; level: number; value: number; playtime: number; playtime_ms: number; relogs: number }[] = [];
+    const update: { type: number; level: number; value: number; playtime: number; playtime_ms: number; relogs: number }[] = [];
 
     let totalXp = 0;
     let totalLevel = 0;
     let totalPlaytime = 0;
     let totalPlaytimeMs = 0;
+    let totalRelogs = 0;
     for (let i = 0; i < player.stats.length; i++) {
         if (!PlayerStatEnabled[i]) {
             continue;
@@ -118,6 +127,7 @@ export async function updateHiscores(account: HiscoreAccount | undefined, player
         totalLevel += player.baseLevels[i];
         totalPlaytime = Math.max(totalPlaytime, player.levelPlaytime[i]);
         totalPlaytimeMs = Math.max(totalPlaytimeMs, player.levelPlaytimeMs[i]);
+        totalRelogs = Math.max(totalRelogs, player.levelRelogs[i]);
     }
 
     // rs-sdk: playtime is the tiebreak (level desc, playtime asc), so it's only stamped when the
@@ -127,7 +137,11 @@ export async function updateHiscores(account: HiscoreAccount | undefined, player
     // Total level only moves on a level-up, so it was reached at the latest stat's stamp.
     const reachedTotal = totalPlaytime || player.playtime;
     const reachedTotalMs = totalPlaytimeMs || player.playtimeMs;
-    const existing = await db.selectFrom('hiscore_large').select('type').select('level').select('value').select('playtime').select('playtime_ms').where('account_id', '=', account.id).where('type', '=', 0).where('profile', '=', profile).executeTakeFirst();
+    // Zero relogs is a real stamp, so whether a stamp exists has to come from the playtime one.
+    const reachedTotalRelogs = totalPlaytime ? totalRelogs : player.relogs;
+    let earlierRelogs: number | null = null;
+    const withEarlier = async (relogs: number) => relogs + (earlierRelogs ??= await relogsBeforeCounting(account, profile));
+    const existing = await db.selectFrom('hiscore_large').select('type').select('level').select('value').select('playtime').select('playtime_ms').select('relogs').where('account_id', '=', account.id).where('type', '=', 0).where('profile', '=', profile).executeTakeFirst();
     if (existing && (existing.value !== totalXp || existing.level !== totalLevel)) {
         await db
             .updateTable('hiscore_large')
@@ -137,6 +151,7 @@ export async function updateHiscores(account: HiscoreAccount | undefined, player
                 value: totalXp,
                 playtime: existing.level === totalLevel ? existing.playtime : reachedTotal,
                 playtime_ms: existing.level === totalLevel ? existing.playtime_ms : reachedTotalMs,
+                relogs: existing.level === totalLevel ? existing.relogs : await withEarlier(reachedTotalRelogs),
                 date: toDbDate(new Date())
             })
             .where('account_id', '=', account.id)
@@ -153,23 +168,30 @@ export async function updateHiscores(account: HiscoreAccount | undefined, player
                 level: totalLevel,
                 value: totalXp,
                 playtime: reachedTotal,
-                playtime_ms: reachedTotalMs
+                playtime_ms: reachedTotalMs,
+                relogs: await withEarlier(reachedTotalRelogs)
             })
             .execute();
     }
 
+    const types: number[] = [];
     for (let stat = 0; stat < player.stats.length; stat++) {
-        if (!PlayerStatEnabled[stat]) {
-            continue;
+        if (PlayerStatEnabled[stat] && player.baseLevels[stat] >= 15) {
+            types.push(stat + 1);
         }
+    }
 
-        if (player.baseLevels[stat] >= 15) {
-            const hiscoreType = stat + 1;
+    if (types.length > 0) {
+        const rows = await db.selectFrom('hiscore').select(['type', 'level', 'value', 'playtime', 'playtime_ms', 'relogs']).where('account_id', '=', account.id).where('type', 'in', types).where('profile', '=', profile).execute();
+        const current = new Map(rows.map(row => [row.type, row]));
+
+        for (const hiscoreType of types) {
+            const stat = hiscoreType - 1;
             const reached = player.levelPlaytime[stat] || player.playtime;
             const reachedMs = player.levelPlaytimeMs[stat] || player.playtimeMs;
+            const reachedRelogs = player.levelPlaytime[stat] ? player.levelRelogs[stat] : player.relogs;
 
-            // todo: can we upsert in kysely?
-            const existing = await db.selectFrom('hiscore').select('type').select('level').select('value').select('playtime').select('playtime_ms').where('account_id', '=', account.id).where('type', '=', hiscoreType).where('profile', '=', profile).executeTakeFirst();
+            const existing = current.get(hiscoreType);
             if (existing && (existing.value !== player.stats[stat] || existing.level !== player.baseLevels[stat])) {
                 update.push({
                     type: hiscoreType,
@@ -177,7 +199,7 @@ export async function updateHiscores(account: HiscoreAccount | undefined, player
                     value: player.stats[stat],
                     playtime: existing.level === player.baseLevels[stat] ? existing.playtime : reached,
                     playtime_ms: existing.level === player.baseLevels[stat] ? existing.playtime_ms : reachedMs,
-                    date: toDbDate(new Date())
+                    relogs: existing.level === player.baseLevels[stat] ? existing.relogs : await withEarlier(reachedRelogs)
                 });
             } else if (!existing) {
                 insert.push({
@@ -187,7 +209,8 @@ export async function updateHiscores(account: HiscoreAccount | undefined, player
                     level: player.baseLevels[stat],
                     value: player.stats[stat],
                     playtime: reached,
-                    playtime_ms: reachedMs
+                    playtime_ms: reachedMs,
+                    relogs: await withEarlier(reachedRelogs)
                 });
             }
         }
@@ -197,9 +220,31 @@ export async function updateHiscores(account: HiscoreAccount | undefined, player
         await db.insertInto('hiscore').values(insert).execute();
     }
 
-    // todo: batch update query?
-    for (let i = 0; i < update.length; i++) {
-        await db.updateTable('hiscore').set(update[i]).where('account_id', '=', account.id).where('type', '=', update[i].type).where('profile', '=', profile).execute();
+    if (update.length > 0) {
+        const byType = (column: 'level' | 'value' | 'playtime' | 'playtime_ms' | 'relogs') =>
+            sql<number>`case ${sql.ref('type')} ${sql.join(
+                update.map(row => sql`when ${row.type} then ${row[column]}`),
+                sql` `
+            )} end`;
+
+        await db
+            .updateTable('hiscore')
+            .set({
+                level: byType('level'),
+                value: byType('value'),
+                playtime: byType('playtime'),
+                playtime_ms: byType('playtime_ms'),
+                relogs: byType('relogs'),
+                date: toDbDate(new Date())
+            })
+            .where('account_id', '=', account.id)
+            .where(
+                'type',
+                'in',
+                update.map(row => row.type)
+            )
+            .where('profile', '=', profile)
+            .execute();
     }
 
     await updateQuestHiscore(account, player, profile);
@@ -268,11 +313,14 @@ async function updateQuestHiscore(account: HiscoreAccount, player: Player, profi
 
     const existing = await db.selectFrom('hiscore').select('level').where('account_id', '=', account.id).where('type', '=', QUEST_POINTS_HISCORE_TYPE).where('profile', '=', profile).executeTakeFirst();
     if (existing && existing.level === qp) {
-        // unchanged
-    } else if (existing) {
-        await db.updateTable('hiscore').set({ level: qp, value: qp, playtime: player.playtime, playtime_ms: player.playtimeMs, date: toDbDate(new Date()) }).where('account_id', '=', account.id).where('type', '=', QUEST_POINTS_HISCORE_TYPE).where('profile', '=', profile).execute();
+        return;
+    }
+
+    const relogs = player.relogs + (await relogsBeforeCounting(account, profile));
+    if (existing) {
+        await db.updateTable('hiscore').set({ level: qp, value: qp, playtime: player.playtime, playtime_ms: player.playtimeMs, relogs, date: toDbDate(new Date()) }).where('account_id', '=', account.id).where('type', '=', QUEST_POINTS_HISCORE_TYPE).where('profile', '=', profile).execute();
     } else {
-        await db.insertInto('hiscore').values({ account_id: account.id, profile, type: QUEST_POINTS_HISCORE_TYPE, level: qp, value: qp, playtime: player.playtime, playtime_ms: player.playtimeMs }).execute();
+        await db.insertInto('hiscore').values({ account_id: account.id, profile, type: QUEST_POINTS_HISCORE_TYPE, level: qp, value: qp, playtime: player.playtime, playtime_ms: player.playtimeMs, relogs }).execute();
     }
 }
 
