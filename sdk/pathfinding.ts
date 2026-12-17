@@ -245,9 +245,17 @@ export function isZoneLikelyLand(level: number, x: number, z: number): boolean {
  * Given a list of waypoints, return the doors the path passes through or
  * steps adjacent to (wall collision is directional so the path may step
  * beside a door tile rather than onto it).  Results are in path order.
+ *
+ * With `start` (the tile the path starts from), only the doors the path
+ * needs: a door is kept when the path with that door shut is longer or ends
+ * elsewhere. A door beside the path that it does not go through is dropped.
+ * Opening such a door can take the player through it: a door locked on one
+ * side (the Yanille druid room door loc_2559, lock_inversed) opens freely from
+ * the inside, puts the player outside, and is locked from there.
  */
 export function findDoorsAlongPath(
-    waypoints: Array<{ x: number; z: number; level: number }>
+    waypoints: Array<{ x: number; z: number; level: number }>,
+    start?: { x: number; z: number }
 ): DoorInfo[] {
     const doors: DoorInfo[] = [];
     const seen = new Set<string>();
@@ -269,7 +277,22 @@ export function findDoorsAlongPath(
         }
     }
 
-    return doors;
+    if (!start || doors.length === 0 || waypoints.length === 0) return doors;
+    const end = waypoints[waypoints.length - 1]!;
+    const lengthFrom = (path: ReadonlyArray<{ x: number; z: number }>): number => {
+        let len = 0, x = start.x, z = start.z;
+        for (const p of path) {
+            len += Math.max(Math.abs(p.x - x), Math.abs(p.z - z));
+            x = p.x; z = p.z;
+        }
+        return len;
+    };
+    const given = lengthFrom(waypoints);
+    return doors.filter(door => {
+        const shut = findLongPath(end.level, start.x, start.z, end.x, end.z, Math.max(500, waypoints.length), [door]);
+        const last = shut[shut.length - 1];
+        return !last || last.x !== end.x || last.z !== end.z || lengthFrom(shut) > given;
+    });
 }
 
 /** Look up a door at an exact position. */
