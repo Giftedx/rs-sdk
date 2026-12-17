@@ -21,8 +21,8 @@
         "eslint": "^10.17.0",
         "globals": "^17.15.0",
         "jiti": "^2.7.0",
-        "node-forge": "^1.4.4",
-        "prettier": "^3.10.2",
+        "node-forge": "^1.4.5",
+        "prettier": "^3.10.3",
         "terser": "^5.51.4",
         "typescript-eslint": "^8.75.0"
     },
