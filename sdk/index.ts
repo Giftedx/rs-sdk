@@ -1854,6 +1854,11 @@ export class BotSDK {
         return true;
     }
 
+    /** End a temporary door block of this SDK session. */
+    unblockDoorTemporarily(level: number, x: number, z: number): void {
+        this.temporaryDoorBlocks.unblock(level, x, z);
+    }
+
     /** Check this SDK session's non-expired temporary door evidence. */
     isDoorTemporarilyBlocked(level: number, x: number, z: number): boolean {
         return this.temporaryDoorBlocks.has(level, x, z);

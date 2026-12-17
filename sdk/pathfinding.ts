@@ -56,6 +56,10 @@ export class TemporaryDoorBlocklist {
         return this.entries.has(doorKey(level, x, z));
     }
 
+    unblock(level: number, x: number, z: number): void {
+        this.entries.delete(doorKey(level, x, z));
+    }
+
     clear(): void {
         this.entries.clear();
     }
@@ -245,17 +249,9 @@ export function isZoneLikelyLand(level: number, x: number, z: number): boolean {
  * Given a list of waypoints, return the doors the path passes through or
  * steps adjacent to (wall collision is directional so the path may step
  * beside a door tile rather than onto it).  Results are in path order.
- *
- * With `start` (the tile the path starts from), only the doors the path
- * needs: a door is kept when the path with that door shut is longer or ends
- * elsewhere. A door beside the path that it does not go through is dropped.
- * Opening such a door can take the player through it: a door locked on one
- * side (the Yanille druid room door loc_2559, lock_inversed) opens freely from
- * the inside, puts the player outside, and is locked from there.
  */
 export function findDoorsAlongPath(
-    waypoints: Array<{ x: number; z: number; level: number }>,
-    start?: { x: number; z: number }
+    waypoints: Array<{ x: number; z: number; level: number }>
 ): DoorInfo[] {
     const doors: DoorInfo[] = [];
     const seen = new Set<string>();
@@ -277,22 +273,57 @@ export function findDoorsAlongPath(
         }
     }
 
-    if (!start || doors.length === 0 || waypoints.length === 0) return doors;
-    const end = waypoints[waypoints.length - 1]!;
-    const lengthFrom = (path: ReadonlyArray<{ x: number; z: number }>): number => {
-        let len = 0, x = start.x, z = start.z;
-        for (const p of path) {
-            len += Math.max(Math.abs(p.x - x), Math.abs(p.z - z));
-            x = p.x; z = p.z;
+    return doors;
+}
+
+type Step = { x: number; z: number };
+
+/**
+ * Keep the doors from `findDoorsAlongPath` that a path needs. A door beside
+ * the path that the path does not go through is dropped: opening it can take
+ * the player through it. A door locked on one side (the Yanille druid room
+ * door loc_2559, lock_inversed, at 2601,9482) opens freely from the inside,
+ * puts the player outside, and is locked from there.
+ *
+ * `shutPath(door)` must be the same path query that made `path`, with that
+ * one door shut; it returns null when it cannot shut the door. A query with
+ * other rules (a door policy that shuts more doors) gives a wrong answer: with
+ * every door open, the path out of the Clock Tower from 2566,3245 to
+ * 2566,3271 does not need the door at 2567,3245, but with the closet door at
+ * 2566,3237 shut it is the only exit.
+ *
+ * A door is dropped only when the path reaches the goal (within
+ * `tolerance`) and the path with that door shut reaches the same end in the
+ * same number of steps. In any other case the door is kept.
+ */
+export async function neededDoors(
+    doors: DoorInfo[],
+    start: Step,
+    path: ReadonlyArray<Step>,
+    goal: Step,
+    tolerance: number,
+    shutPath: (door: DoorInfo) => Promise<ReadonlyArray<Step> | null>
+): Promise<DoorInfo[]> {
+    const end = path[path.length - 1];
+    const near = (p: Step | undefined) => !!p && Math.max(Math.abs(p.x - goal.x), Math.abs(p.z - goal.z)) <= Math.max(1, tolerance);
+    if (doors.length === 0 || !near(end)) return doors;
+    const steps = (p: ReadonlyArray<Step>): number => {
+        let n = 0, x = start.x, z = start.z;
+        for (const q of p) {
+            n += Math.max(Math.abs(q.x - x), Math.abs(q.z - z));
+            x = q.x; z = q.z;
         }
-        return len;
+        return n;
     };
-    const given = lengthFrom(waypoints);
-    return doors.filter(door => {
-        const shut = findLongPath(end.level, start.x, start.z, end.x, end.z, Math.max(500, waypoints.length), [door]);
-        const last = shut[shut.length - 1];
-        return !last || last.x !== end.x || last.z !== end.z || lengthFrom(shut) > given;
-    });
+    const given = steps(path);
+    const kept: DoorInfo[] = [];
+    for (const door of doors) {
+        const shut = await shutPath(door);
+        const last = shut?.[shut.length - 1];
+        const same = !!last && last.x === end!.x && last.z === end!.z && steps(shut!) === given;
+        if (!same) kept.push(door);
+    }
+    return kept;
 }
 
 /** Look up a door at an exact position. */

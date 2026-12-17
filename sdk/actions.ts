@@ -7,7 +7,7 @@ import { throwIfExecutionAborted, withExecutionDeadline } from './execution-cont
 import { GEActions } from './ge-actions';
 import type { GEOfferRequest, GEActionResult } from './ge-types';
 import { ActionHelpers, ALREADY_FIGHTING_REFUSALS, NO_RUNES_REFUSALS } from './actions-helpers';
-import { findDoorsAlongPath, isTileWalkable } from './pathfinding';
+import { findDoorsAlongPath, neededDoors, isTileWalkable } from './pathfinding';
 import type {
     ActionResult,
     BotWorldState,
@@ -1214,7 +1214,18 @@ export class BotActions {
             lastPartialEnd = partial ? { x: endWp.x, z: endWp.z } : null;
 
             // Identify doors the path crosses through so we can open them proactively
-            const requiredDoors = findDoorsAlongPath(path.waypoints, pos);
+            // The same query, with one door shut: a door policy that wraps sendFindPath applies to both.
+            const shutPath = async (door: { level: number; x: number; z: number }) => {
+                if (this.sdk.isDoorTemporarilyBlocked(door.level, door.x, door.z)) return null;
+                if (!this.sdk.blockDoorTemporarily(door.level, door.x, door.z, 60_000)) return null;
+                try {
+                    const shut = await this.sdk.sendFindPath(x, z, 500);
+                    return shut.success ? shut.waypoints : [];
+                } finally {
+                    this.sdk.unblockDoorTemporarily(door.level, door.x, door.z);
+                }
+            };
+            const requiredDoors = await neededDoors(findDoorsAlongPath(path.waypoints), pos, path.waypoints, { x, z }, tolerance, shutPath);
             const requiredDoorKeys = new Set(requiredDoors.map(d => `${d.x},${d.z}`));
 
             // Walk waypoints
