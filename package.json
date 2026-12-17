@@ -19,7 +19,7 @@
     "typescript": "^5"
   },
   "dependencies": {
-    "@inquirer/prompts": "^9.0.0",
+    "@inquirer/prompts": "^10.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "open": "^11.0.4"
   }
