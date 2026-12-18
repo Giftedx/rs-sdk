@@ -901,8 +901,7 @@ export class BotActions {
             }
         }
 
-        // Wait one tick before picking up
-        await this.sdk.waitForTicks(1);
+        // No wait before the click: the server walks the player the rest of the way to the item (OpObj).
 
         // Capture startTick AFTER walk so we only check messages from the pickup, not the walk
         const startTick = this.sdk.getState()?.tick || 0;
@@ -971,9 +970,8 @@ export class BotActions {
 
             const pickedUp = this.sdk.getInventory().find(i => i.id === item.id);
 
-            // Wait one tick after picking up
-            await this.sdk.waitForTicks(1);
-
+            // No wait after the gain: the state that shows it is a free tick. A floor pickup takes the item with no
+            // delay, and a table pickup takes it after its p_delay(0) has ended (content player/scripts/pickup.rs2:10-26).
             return { success: true, item: pickedUp, message: `Picked up ${item.name}` };
         } catch {
             return { success: false, message: 'Timed out waiting for pickup', reason: 'timeout' };
