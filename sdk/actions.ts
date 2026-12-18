@@ -1290,6 +1290,14 @@ export class BotActions {
                 // tolerance of 0/1 can never be met: the stepper reported
                 // "arrived" up to 2 tiles short, the outer check kept failing,
                 // and walkTo ended in "Stuck at" on open ground.
+                // A waypoint the player stands on needs no walk: the packet changes nothing, and the stepper's wait
+                // holds the route until the next state (the door tile after a door opens).
+                const here = this.sdk.getState()?.player;
+                if (here && here.worldX === wp.x && here.worldZ === wp.z) {
+                    pos = { x: here.worldX, z: here.worldZ };
+                    if (distTo(pos) <= tolerance) return { success: true, message: 'Arrived' };
+                    continue;
+                }
                 const isFinalWp = wp === path.waypoints[path.waypoints.length - 1];
                 const wpTolerance = isFinalWp ? Math.min(2, tolerance) : 2;
                 const result = await this.helpers.walkStepToward(wp.x, wp.z, wpTolerance, pos);
