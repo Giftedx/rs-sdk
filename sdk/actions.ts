@@ -707,6 +707,7 @@ export class BotActions {
         }
 
         const logsBefore = this.sdk.countInventoryItems(/logs/i);
+        const msgBaseline = this.helpers.getMessageTick();
         const result = await this.sdk.sendInteractLoc(tree.x, tree.z, tree.id, 1);
 
         if (!result.success) {
@@ -720,9 +721,13 @@ export class BotActions {
         try {
             const finalState = await this.sdk.waitForCondition(state => {
                 if (countItems(state.inventory, /logs/i) > logsBefore) return true;
+                if (this.helpers.checkCantReachMessage(msgBaseline)) return true;
                 return !state.nearbyLocs.some(l => l.x === tree.x && l.z === tree.z && l.id === tree.id);
             }, 30000);
 
+            if (countItems(finalState.inventory, /logs/i) <= logsBefore && this.helpers.checkCantReachMessage(msgBaseline)) {
+                return { success: false, message: `Cannot reach ${tree.name}` };
+            }
             if (countItems(finalState.inventory, /logs/i) <= logsBefore) {
                 return { success: false, message: `${tree.name} was felled by someone else` };
             }
@@ -1396,19 +1401,25 @@ export class BotActions {
             }
         }
 
+        const msgBaseline = this.helpers.getMessageTick();
         const result = await this.sdk.sendInteractNpc(npc.index, tradeOpt.opIndex);
         if (!result.success) {
             return result;
         }
 
         try {
+            // "I can't reach that!" means the server dropped the Trade click: the shop
+            // never opens, so end the wait and let the caller send it again.
             const finalState = await this.sdk.waitForCondition(state => {
                 if (state.shop.isOpen) return true;
-                return false;
+                return this.helpers.checkCantReachMessage(msgBaseline);
             }, 10000);
 
             if (finalState.shop.isOpen) {
                 return { success: true, message: `Opened shop: ${this.sdk.getState()?.shop.title}` };
+            }
+            if (this.helpers.checkCantReachMessage(msgBaseline)) {
+                return { success: false, message: `Cannot reach ${npc.name}`, reason: 'cant_reach' };
             }
 
             return { success: false, message: 'Shop did not open' };
@@ -2203,7 +2214,7 @@ export class BotActions {
         const REREQUEST_INTERVAL = 8_000;
         const BUSY_RETRY_DELAY = 3_000;
 
-        let failReason: 'busy' | null = null;
+        let failReason: 'busy' | 'unreached' | null = null;
         while (Date.now() < deadline) {
             failReason = null;
             const current = resolvePlayer();
@@ -2216,8 +2227,20 @@ export class BotActions {
                         failReason = 'busy';
                         return true;
                     }
+                    // "I can't reach that!": the server dropped the request. Send it
+                    // again next tick instead of after the rest of REREQUEST_INTERVAL.
+                    if (state.trade?.isOpen !== true && this.helpers.checkCantReachMessage(msgBaseline)) {
+                        failReason = 'unreached';
+                        return true;
+                    }
                     return state.trade?.isOpen === true;
                 }, Math.min(REREQUEST_INTERVAL, Math.max(1, deadline - Date.now())));
+
+                if (failReason === 'unreached') {
+                    msgBaseline = this.helpers.getMessageTick();
+                    await this.sdk.waitForTicks(1);
+                    continue;
+                }
 
                 if (failReason) {
                     if (options.retryOnBusy && Date.now() + BUSY_RETRY_DELAY < deadline) {
@@ -3922,6 +3945,7 @@ export class BotActions {
         };
 
         // Use bar on anvil
+        const anvilMsgBaseline = this.helpers.getMessageTick();
         const useResult = await this.sdk.sendUseItemOnLoc(bar.slot, anvil.x, anvil.z, anvil.id);
         if (!useResult.success) {
             // Propagate the real failure: a routing cant_reach is not a missing
@@ -3937,10 +3961,12 @@ export class BotActions {
         // Wait for smithing interface to open
         try {
             await this.sdk.waitForCondition(
-                s => s.interface?.isOpen && s.interface.interfaceId === 994,
+                s => (s.interface?.isOpen && s.interface.interfaceId === 994) || this.helpers.checkCantReachMessage(anvilMsgBaseline),
                 5000
             );
-            
+            if (this.helpers.checkCantReachMessage(anvilMsgBaseline) && this.sdk.getState()?.interface?.interfaceId !== 994) {
+                return { success: false, message: `Cannot reach ${anvil.name}`, reason: 'cant_reach' };
+            }
         } catch {
             return { success: false, message: 'Smithing interface did not open', reason: 'interface_not_opened' };
         }
@@ -4762,6 +4788,7 @@ export class BotActions {
         }
 
         // Use bar on furnace to open jewelry interface (4161)
+        const furnaceMsgBaseline = this.helpers.getMessageTick();
         const useResult = await this.sdk.sendUseItemOnLoc(bar.slot, furnace.x, furnace.z, furnace.id);
         if (!useResult.success) {
             return { success: false, message: useResult.message, reason: 'no_furnace' };
@@ -4770,9 +4797,12 @@ export class BotActions {
         // Wait for jewelry crafting interface to open
         try {
             await this.sdk.waitForCondition(
-                s => s.interface?.isOpen && s.interface.interfaceId === 4161,
+                s => (s.interface?.isOpen && s.interface.interfaceId === 4161) || this.helpers.checkCantReachMessage(furnaceMsgBaseline),
                 5000
             );
+            if (this.helpers.checkCantReachMessage(furnaceMsgBaseline) && this.sdk.getState()?.interface?.interfaceId !== 4161) {
+                return { success: false, message: 'Cannot reach furnace', reason: 'no_furnace' };
+            }
         } catch {
             return { success: false, message: 'Jewelry crafting interface did not open', reason: 'interface_not_opened' };
         }
