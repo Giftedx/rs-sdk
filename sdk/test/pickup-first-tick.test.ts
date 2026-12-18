@@ -51,3 +51,16 @@ describe('pickupItem acts on the first free tick', () => {
         }
     });
 });
+
+describe('walkTo acts on the first free tick after a door', () => {
+    test('it walks on the state that shows the door open, with no fixed wait', async () => {
+        // The walk loop needs a large stub, so this checks the source: openDoorAt returns on the state that shows the
+        // door open, and no door script holds the player after the loc change (doors.rs2:6-20,
+        // open_and_close_doors.rs2:9-35, doubledoors.rs2:40-51).
+        const src = (await Bun.file(new URL('../actions.ts', import.meta.url)).text()).replace(/\r\n/g, '\n');
+        const route = src.slice(src.indexOf('private async _walkToRoute'), src.indexOf('private async _walkToRoute') + 12000);
+        expect(route).toContain("if (result === 'opened' || result === 'already_open') {\n                                        // No wait");
+        expect(route).not.toMatch(/doorRetryCount\+\+;\s*await this\.sdk\.waitForTicks\(1\);/);
+        expect(route).not.toMatch(/requiredDoorKeys\.delete\(dk\);\s*await this\.sdk\.waitForTicks\(1\);/);
+    });
+});

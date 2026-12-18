@@ -1144,8 +1144,10 @@ export class BotActions {
         const tryOpenDoor = async (): Promise<boolean> => {
             if (doorRetryCount >= MAX_DOOR_RETRIES) return false;
             if (await this.helpers.tryOpenBlockingDoor()) {
+                // No wait: openDoorAt returned on the state that shows the door open, and no door script holds the
+                // player after it opens (content doors/scripts/doors.rs2:6-20, open_and_close_doors.rs2:9-35,
+                // doubledoors.rs2:40-51 run p_delay before the loc change, never after it).
                 doorRetryCount++;
-                await this.sdk.waitForTicks(1);
                 return true;
             }
             // Door open failed — block the nearest openable door in pathfinding
@@ -1246,8 +1248,8 @@ export class BotActions {
                                 if (doorDist <= 1) {
                                     const result = await this.helpers.openDoorAt(door.x, door.z);
                                     if (result === 'opened' || result === 'already_open') {
+                                        // No wait: the walk goes on the state that shows the door open (see tryOpenDoor).
                                         requiredDoorKeys.delete(dk);
-                                        await this.sdk.waitForTicks(1);
                                     } else if (result === 'locked') {
                                         // Definitely locked right now — avoid it for
                                         // this session's next path queries.
