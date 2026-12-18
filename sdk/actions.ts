@@ -1285,6 +1285,14 @@ export class BotActions {
                     }
                 }
 
+                // A waypoint the player stands on needs no walk: the packet changes nothing, and the stepper's wait
+                // holds the route until the next state (the door tile after a door opens).
+                const here = this.sdk.getState()?.player;
+                if (here && here.worldX === wp.x && here.worldZ === wp.z) {
+                    pos = { x: here.worldX, z: here.worldZ };
+                    if (distTo(pos) <= tolerance) return { success: true, message: 'Arrived' };
+                    continue;
+                }
                 // Intermediate waypoints only need to be passed near (2 tiles);
                 // the final one must honor the caller's tolerance, or a
                 // tolerance of 0/1 can never be met: the stepper reported
