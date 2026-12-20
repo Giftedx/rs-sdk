@@ -37,12 +37,38 @@ if (simSeed !== null) {
 // only that its action had no effect; this file shows what the engine did with it.
 import fs from 'fs';
 const actionFile = process.env.SIM_ACTION_FILE;
-let actionLines: string[] = [];
+const actionLines: string[] = [];
+const keepOpen = process.env.SIM_LOCKSTEP === '1';
+let actionFd: number | undefined;
 export const simActionOn = !!actionFile;
 export function simAction(line: string): void {
+    if (!actionFile) return;
     actionLines.push(line);
     if (actionLines.length >= 20) simActionFlush();
 }
 export function simActionFlush(): void {
-    if (actionFile && actionLines.length) { fs.appendFileSync(actionFile, actionLines.join('\n') + '\n'); actionLines = []; }
+    if (!actionFile || !actionLines.length) return;
+    // Keep every tick's flush visible to the trace reader without reopening the file each tick.
+    if (keepOpen) actionFd ??= fs.openSync(actionFile, 'a');
+    fs.appendFileSync(actionFd ?? actionFile, actionLines.join('\n') + '\n');
+    actionLines.length = 0;
+}
+if (keepOpen && actionFile) {
+    process.once('exit', () => {
+        try {
+            simActionFlush();
+        } finally {
+            if (actionFd !== undefined) fs.closeSync(actionFd);
+        }
+    });
+}
+
+// The trace reads a stable snapshot in slot order. No callback here can add or remove an NPC.
+export function simNpcHash(active: readonly { x: number; z: number; level: number; nid: number }[]): number {
+    let hash = 0;
+    for (let i = 0; i < active.length; i++) {
+        const n = active[i]!;
+        hash = (Math.imul(hash ^ ((n.x << 16) | (n.z << 2) | n.level), 0x85ebca6b) + n.nid) >>> 0;
+    }
+    return hash;
 }
