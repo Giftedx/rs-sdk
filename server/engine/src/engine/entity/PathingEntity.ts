@@ -256,7 +256,7 @@ export default abstract class PathingEntity extends Entity {
             stepX = dx;
             stepZ = dz;
         } else if (dx !== 0 || dz !== 0) {
-            if (Environment.node.members && this.blockWalk !== BlockWalk.PLAYER && (this.width === 1 || (this.width === 2 && collisionStrategy === CollisionType.NORMAL))) {
+            if (Environment.node.members && this.blockWalk !== BlockWalk.PLAYER && (this.width === 1 || this.width === 2)) {
                 const occMask =
                     this.blockWalk === BlockWalk.NPC
                         ? CollisionFlag.NPC_OCC
@@ -268,7 +268,9 @@ export default abstract class PathingEntity extends Entity {
                         ? collisionStrategy === CollisionType.NORMAL
                             ? collisionFlags.step1x1NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask)
                             : collisionFlags.step1x1StrategyAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask, collisionStrategy)
-                        : collisionFlags.step2x2NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask);
+                        : collisionStrategy === CollisionType.NORMAL
+                            ? collisionFlags.step2x2NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask)
+                            : collisionFlags.step2x2StrategyAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask, collisionStrategy);
                 stepX = (packed & 3) - 1;
                 stepZ = (packed >> 2) - 1;
                 this.x = srcX + stepX;
@@ -334,6 +336,9 @@ export default abstract class PathingEntity extends Entity {
      * @param z The z position of the step.
      */
     queueWaypoint(x: number, z: number): void {
+        if (this instanceof Npc) {
+            World.demoteNpcFast(this);
+        }
         this.waypoints[0] = CoordGrid.packCoord(0, x, z); // level doesn't matter here
         this.waypointIndex = 0;
     }
@@ -343,6 +348,9 @@ export default abstract class PathingEntity extends Entity {
      * @param waypoints The waypoints to queue.
      */
     queueWaypoints(waypoints: ArrayLike<number>): void {
+        if (this instanceof Npc) {
+            World.demoteNpcFast(this);
+        }
         let index: number = -1;
         for (let input: number = waypoints.length - 1, output: number = 0; input >= 0 && output < this.waypoints.length; input--, output++) {
             this.waypoints[output] = waypoints[input];
@@ -352,6 +360,9 @@ export default abstract class PathingEntity extends Entity {
     }
 
     clearWaypoints(): void {
+        if (this instanceof Npc) {
+            World.demoteNpcFast(this);
+        }
         this.waypointIndex = -1;
     }
 
@@ -365,6 +376,9 @@ export default abstract class PathingEntity extends Entity {
     }
 
     teleport(x: number, z: number, level: number): void {
+        if (this instanceof Npc) {
+            World.demoteNpcFast(this);
+        }
         if (isNaN(level)) {
             level = 0;
         }
@@ -666,6 +680,9 @@ export default abstract class PathingEntity extends Entity {
     }
 
     clearInteraction(): void {
+        if (this instanceof Npc) {
+            World.demoteNpcFast(this);
+        }
         this.target = null;
         this.targetOp = -1;
         this.targetSubject = { type: -1, com: -1 };

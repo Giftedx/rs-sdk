@@ -212,7 +212,38 @@ export default class ScriptState {
         }
     }
 
+    initFromPool(script: ScriptFile, args: ScriptArgument[] | null = null): void {
+        this.pooled = false;
+        this.script = script;
+        this.trigger = script.info.lookupKey & 0xff;
+        if (args) {
+            for (let i = 0; i < args.length; i++) {
+                const arg = args[i];
+
+                if (typeof arg === 'number') {
+                    this.intLocals.push(arg);
+                } else {
+                    this.stringLocals.push(arg);
+                }
+            }
+        }
+    }
+
     clearRefsForPool(): void {
+        this.execution = ScriptState.RUNNING;
+        if (this.executionHistory.length > 0) this.executionHistory.length = 0;
+        this.pc = -1;
+        this.opcount = 0;
+        this.fp = 0;
+        this.debugFp = 0;
+        this.isp = 0;
+        this.ssp = 0;
+        this.pointers = 0;
+        this.splitMesanim = -1;
+        this.dbColumn = -1;
+        this.dbRow = -1;
+        this.timespent = 0;
+        this.lastInt = 0;
         this.self = null;
         this._activePlayer = null;
         this._activePlayer2 = null;
@@ -255,8 +286,8 @@ export default class ScriptState {
             }
             this.maxSsp = 0;
         }
-        this.intLocals.length = 0;
-        this.stringLocals.length = 0;
+        if (this.intLocals.length > 0) this.intLocals.length = 0;
+        if (this.stringLocals.length > 0) this.stringLocals.length = 0;
     }
 
     /**

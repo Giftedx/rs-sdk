@@ -7,31 +7,234 @@ export default class CollisionEngine {
 
     // 24-bit zoneIndex -> 12-bit hi (4096) x 12-bit lo (4096) sparse page table.
     private readonly pages: ((Uint32Array | undefined)[] | undefined)[] = new Array(4096);
+    // 65,536-slot hashed per-zone mutation epoch table (256 KB fixed). Every collision flag
+    // mutation bumps the zone's slot so interior stuck-NPC steps can skip re-checking cleanly
+    // with zero false hits (hash collisions only cause harmless cache invalidations).
+    readonly zoneEpochs: Uint32Array = new Uint32Array(65536);
+    layoutVersion: number = 0;
+    dirtyVersion: number = 0;
     private count: number = 0;
     private baseline: Map<number, Uint32Array> | null = null;
-    private dirtyPages: (Uint8Array | undefined)[] | null = null;
+    // Flat 512 KB exact bitmap for zx < 512 (x < 4096, 100% of Rev 289 coordinates) + overflow Set for zx >= 512
+    // fronted by a 16 KB L1-hot exact-key cache of recently confirmed dirty zoneIndex values.
+    private dirtyBits: Uint8Array | null = null;
+    private dirtyCache: Int32Array | null = null;
+    private dirtyOverflow: Set<number> | null = null;
     private dirtyList: number[] | null = null;
 
     static zoneIndex(x: number, z: number, y: number): number {
         return ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
     }
 
-    private markDirty(zoneIndex: number): void {
-        const pages = this.dirtyPages;
-        if (pages === null) return;
-        const hi = zoneIndex >>> 12;
-        let bits = pages[hi];
-        if (!bits) {
-            bits = new Uint8Array(512);
-            pages[hi] = bits;
+    static zoneEpochSlot(zoneIndex: number): number {
+        return ((zoneIndex & 0xff) | ((zoneIndex >>> 3) & 0xff00)) ^ ((zoneIndex >>> 8) & 0xf807);
+    }
+
+    getZoneEpoch(zoneIndex: number): number {
+        return this.zoneEpochs[((zoneIndex & 0xff) | ((zoneIndex >>> 3) & 0xff00)) ^ ((zoneIndex >>> 8) & 0xf807)];
+    }
+
+    getZoneByIndex(zoneIndex: number): Uint32Array | undefined {
+        const page = this.pages[zoneIndex >>> 12];
+        return page ? page[zoneIndex & 0xfff] : undefined;
+    }
+
+    isDirtyTracking(): boolean {
+        return this.dirtyBits !== null;
+    }
+
+    markZoneDirty(zoneIndex: number): void {
+        this.markDirty(zoneIndex);
+    }
+
+    /**
+     * Interior-only 1x1 NORMAL step using a pre-resolved zone Uint32Array.
+     * Caller guarantees ((lx + dx) | (lz + dz)) & ~7 === 0 and zone === getZoneByIndex(zIdx).
+     * Returns packed `(stepX + 1) | ((stepZ + 1) << 2) | (mutatedDirtyBit << 4)`.
+     */
+    step1x1NormalInZone(
+        zone: Uint32Array,
+        lx: number,
+        lz: number,
+        dx: number,
+        dz: number,
+        extraFlag: number,
+        occMask: number,
+        zIdx: number,
+        epSlot: number,
+        zoneDirty: boolean
+    ): number {
+        const nx = lx + dx;
+        const nz = lz + dz;
+        let stepX = 0;
+        let stepZ = 0;
+        if (dz === 0) {
+            const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
+            if ((zone[nx | (lz << 3)] & bx) === 0) stepX = dx;
+        } else if (dx === 0) {
+            const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
+            if ((zone[lx | (nz << 3)] & bz) === 0) stepZ = dz;
+        } else {
+            const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
+            const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
+            const okX = (zone[nx | (lz << 3)] & bx) === 0;
+            const okZ = (zone[lx | (nz << 3)] & bz) === 0;
+            if (okX && okZ) {
+                const bd =
+                    (dx < 0
+                        ? dz < 0
+                            ? CollisionFlag.BLOCK_SOUTH_WEST
+                            : CollisionFlag.BLOCK_NORTH_WEST
+                        : dz < 0
+                            ? CollisionFlag.BLOCK_SOUTH_EAST
+                            : CollisionFlag.BLOCK_NORTH_EAST) | extraFlag;
+                if ((zone[nx | (nz << 3)] & bd) === 0) {
+                    stepX = dx;
+                    stepZ = dz;
+                } else {
+                    stepX = dx;
+                }
+            } else if (okX) {
+                stepX = dx;
+            } else if (okZ) {
+                stepZ = dz;
+            }
         }
-        const lo = zoneIndex & 0xfff;
-        const byte = lo >>> 3;
-        const bit = 1 << (lo & 7);
-        if ((bits[byte] & bit) === 0) {
-            bits[byte] |= bit;
+        let markedDirty = 0;
+        if (occMask !== 0) {
+            const srcTile = lx | (lz << 3);
+            if (stepX !== 0 || stepZ !== 0) {
+                const dstTile = (lx + stepX) | ((lz + stepZ) << 3);
+                if (!zoneDirty && this.dirtyBits !== null) {
+                    this.markDirty(zIdx);
+                    markedDirty = 16;
+                }
+                this.zoneEpochs[epSlot] = (this.zoneEpochs[epSlot] + 1) >>> 0;
+                zone[srcTile] = (zone[srcTile] & ~occMask) >>> 0;
+                zone[dstTile] = (zone[dstTile] | occMask) >>> 0;
+            } else if ((zone[srcTile] & occMask) !== occMask) {
+                if (!zoneDirty && this.dirtyBits !== null) {
+                    this.markDirty(zIdx);
+                    markedDirty = 16;
+                }
+                this.zoneEpochs[epSlot] = (this.zoneEpochs[epSlot] + 1) >>> 0;
+                zone[srcTile] = (zone[srcTile] | occMask) >>> 0;
+            }
+        }
+        return (stepX + 1) | ((stepZ + 1) << 2) | markedDirty;
+    }
+
+    /**
+     * Interior-only 2x2 NORMAL step using a pre-resolved zone Uint32Array.
+     * Caller guarantees 2x2 footprint + leading edge lie inside [0..7]x[0..7] of zone.
+     * Returns packed `(stepX + 1) | ((stepZ + 1) << 2) | (mutatedDirtyBit << 4)`.
+     */
+    step2x2NormalInZone(
+        zone: Uint32Array,
+        lx: number,
+        lz: number,
+        dx: number,
+        dz: number,
+        extraFlag: number,
+        occMask: number,
+        zIdx: number,
+        epSlot: number,
+        zoneDirty: boolean
+    ): number {
+        let stepX = 0;
+        let stepZ = 0;
+        if (dx !== 0) {
+            if (dx < 0) {
+                if (
+                    (zone[(lx - 1) | (lz << 3)] & (CollisionFlag.BLOCK_SOUTH_WEST | extraFlag)) === 0 &&
+                    (zone[(lx - 1) | ((lz + 1) << 3)] & (CollisionFlag.BLOCK_NORTH_WEST | extraFlag)) === 0
+                ) {
+                    stepX = -1;
+                }
+            } else {
+                if (
+                    (zone[(lx + 2) | (lz << 3)] & (CollisionFlag.BLOCK_SOUTH_EAST | extraFlag)) === 0 &&
+                    (zone[(lx + 2) | ((lz + 1) << 3)] & (CollisionFlag.BLOCK_NORTH_EAST | extraFlag)) === 0
+                ) {
+                    stepX = 1;
+                }
+            }
+        }
+        if (stepX === 0 && dz !== 0) {
+            if (dz < 0) {
+                if (
+                    (zone[lx | ((lz - 1) << 3)] & (CollisionFlag.BLOCK_SOUTH_WEST | extraFlag)) === 0 &&
+                    (zone[(lx + 1) | ((lz - 1) << 3)] & (CollisionFlag.BLOCK_SOUTH_EAST | extraFlag)) === 0
+                ) {
+                    stepZ = -1;
+                }
+            } else {
+                if (
+                    (zone[lx | ((lz + 2) << 3)] & (CollisionFlag.BLOCK_NORTH_WEST | extraFlag)) === 0 &&
+                    (zone[(lx + 1) | ((lz + 2) << 3)] & (CollisionFlag.BLOCK_NORTH_EAST | extraFlag)) === 0
+                ) {
+                    stepZ = 1;
+                }
+            }
+        }
+        let markedDirty = 0;
+        if (occMask !== 0) {
+            const ot = lx | (lz << 3);
+            if (stepX !== 0 || stepZ !== 0) {
+                if (!zoneDirty && this.dirtyBits !== null) {
+                    this.markDirty(zIdx);
+                    markedDirty = 16;
+                }
+                this.zoneEpochs[epSlot] = (this.zoneEpochs[epSlot] + 1) >>> 0;
+                const invMask = ~occMask;
+                zone[ot] = (zone[ot] & invMask) >>> 0;
+                zone[ot + 1] = (zone[ot + 1] & invMask) >>> 0;
+                zone[ot + 8] = (zone[ot + 8] & invMask) >>> 0;
+                zone[ot + 9] = (zone[ot + 9] & invMask) >>> 0;
+                const nt = (lx + stepX) | ((lz + stepZ) << 3);
+                zone[nt] = (zone[nt] | occMask) >>> 0;
+                zone[nt + 1] = (zone[nt + 1] | occMask) >>> 0;
+                zone[nt + 8] = (zone[nt + 8] | occMask) >>> 0;
+                zone[nt + 9] = (zone[nt + 9] | occMask) >>> 0;
+            } else if (((zone[ot] & zone[ot + 1] & zone[ot + 8] & zone[ot + 9]) & occMask) !== occMask) {
+                if (!zoneDirty && this.dirtyBits !== null) {
+                    this.markDirty(zIdx);
+                    markedDirty = 16;
+                }
+                this.zoneEpochs[epSlot] = (this.zoneEpochs[epSlot] + 1) >>> 0;
+                zone[ot] = (zone[ot] | occMask) >>> 0;
+                zone[ot + 1] = (zone[ot + 1] | occMask) >>> 0;
+                zone[ot + 8] = (zone[ot + 8] | occMask) >>> 0;
+                zone[ot + 9] = (zone[ot + 9] | occMask) >>> 0;
+            }
+        }
+        return (stepX + 1) | ((stepZ + 1) << 2) | markedDirty;
+    }
+
+    private bumpEpoch(zoneIndex: number): void {
+        const slot = ((zoneIndex & 0xff) | ((zoneIndex >>> 3) & 0xff00)) ^ ((zoneIndex >>> 8) & 0xf807);
+        this.zoneEpochs[slot] = (this.zoneEpochs[slot] + 1) >>> 0;
+    }
+
+    private markDirty(zoneIndex: number): void {
+        const cache = this.dirtyCache;
+        if (cache === null) return;
+        const slot = ((zoneIndex & 0x3f) | ((zoneIndex >>> 5) & 0xfc0)) & 0xfff;
+        if (cache[slot] === zoneIndex) return;
+        const bits = this.dirtyBits!;
+        if ((zoneIndex & 0x600) === 0) {
+            const k = (zoneIndex & 0x1ff) | ((zoneIndex >>> 2) & 0x3ffe00);
+            const byte = k >>> 3;
+            const bit = 1 << (k & 7);
+            if ((bits[byte] & bit) === 0) {
+                bits[byte] |= bit;
+                this.dirtyList!.push(zoneIndex);
+            }
+        } else if (!this.dirtyOverflow!.has(zoneIndex)) {
+            this.dirtyOverflow!.add(zoneIndex);
             this.dirtyList!.push(zoneIndex);
         }
+        cache[slot] = zoneIndex;
     }
 
     freezeBaseline(): void {
@@ -48,25 +251,34 @@ export default class CollisionEngine {
             }
         }
         this.baseline = snap;
-        this.dirtyPages = new Array(4096);
+        this.dirtyBits = new Uint8Array(524288);
+        this.dirtyCache = new Int32Array(4096).fill(-1);
+        this.dirtyOverflow = new Set();
         this.dirtyList = [];
+        this.dirtyVersion++;
     }
 
     restoreBaseline(): boolean {
-        if (this.baseline === null || this.dirtyPages === null || this.dirtyList === null) {
+        if (this.baseline === null || this.dirtyBits === null || this.dirtyCache === null || this.dirtyOverflow === null || this.dirtyList === null) {
             return false;
         }
-        const dirtyPages = this.dirtyPages;
+        const dirtyBits = this.dirtyBits;
+        const dirtyCache = this.dirtyCache;
+        const dirtyOverflow = this.dirtyOverflow;
         const dirtyList = this.dirtyList;
-        this.dirtyPages = null;
+        this.dirtyBits = null;
+        this.dirtyCache = null;
+        this.dirtyOverflow = null;
         this.dirtyList = null;
         try {
             for (let i = 0; i < dirtyList.length; i++) {
                 const idx = dirtyList[i];
+                if ((idx & 0x600) === 0) {
+                    const k = (idx & 0x1ff) | ((idx >>> 2) & 0x3ffe00);
+                    dirtyBits[k >>> 3] = 0;
+                }
                 const hi = idx >>> 12;
                 const lo = idx & 0xfff;
-                const bits = dirtyPages[hi];
-                if (bits) bits[lo >>> 3] = 0;
                 const base = this.baseline.get(idx);
                 if (base !== undefined) {
                     let page = this.pages[hi];
@@ -88,10 +300,17 @@ export default class CollisionEngine {
                         this.count--;
                     }
                 }
+                this.bumpEpoch(idx);
             }
+            dirtyCache.fill(-1);
+            dirtyOverflow.clear();
             dirtyList.length = 0;
+            this.layoutVersion++;
+            this.dirtyVersion++;
         } finally {
-            this.dirtyPages = dirtyPages;
+            this.dirtyBits = dirtyBits;
+            this.dirtyCache = dirtyCache;
+            this.dirtyOverflow = dirtyOverflow;
             this.dirtyList = dirtyList;
         }
         return true;
@@ -102,9 +321,10 @@ export default class CollisionEngine {
     }
 
     private allocateIfAbsentByIndex(zoneIndex: number): Uint32Array {
-        if (this.dirtyPages !== null) {
+        if (this.dirtyBits !== null) {
             this.markDirty(zoneIndex);
         }
+        this.bumpEpoch(zoneIndex);
         const hi = zoneIndex >>> 12;
         let page = this.pages[hi];
         if (!page) {
@@ -127,7 +347,7 @@ export default class CollisionEngine {
 
     deallocateIfPresent(x: number, z: number, y: number): void {
         const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
-        if (this.dirtyPages !== null) {
+        if (this.dirtyBits !== null) {
             this.markDirty(idx);
         }
         const page = this.pages[idx >>> 12];
@@ -138,6 +358,8 @@ export default class CollisionEngine {
         if (page[lo] !== undefined) {
             page[lo] = undefined;
             this.count--;
+            this.layoutVersion++;
+            this.bumpEpoch(idx);
         }
     }
 
@@ -255,7 +477,8 @@ export default class CollisionEngine {
                 const page = this.pages[oldIdx >>> 12];
                 const zone = page ? page[oldIdx & 0xfff] : undefined;
                 if (zone !== undefined) {
-                    if (this.dirtyPages !== null) this.markDirty(oldIdx);
+                    if (this.dirtyBits !== null) this.markDirty(oldIdx);
+                    this.bumpEpoch(oldIdx);
                     zone[oldTile] = (zone[oldTile] & invMask) >>> 0;
                     zone[newTile] = (zone[newTile] | mask) >>> 0;
                 } else {
@@ -267,7 +490,8 @@ export default class CollisionEngine {
                 const oldPage = this.pages[oldIdx >>> 12];
                 const oldZone = oldPage ? oldPage[oldIdx & 0xfff] : undefined;
                 if (oldZone !== undefined) {
-                    if (this.dirtyPages !== null) this.markDirty(oldIdx);
+                    if (this.dirtyBits !== null) this.markDirty(oldIdx);
+                    this.bumpEpoch(oldIdx);
                     oldZone[oldTile] = (oldZone[oldTile] & invMask) >>> 0;
                 } else {
                     const alloc = this.allocateIfAbsentByIndex(oldIdx);
@@ -276,7 +500,8 @@ export default class CollisionEngine {
                 const newPage = this.pages[newIdx >>> 12];
                 const newZone = newPage ? newPage[newIdx & 0xfff] : undefined;
                 if (newZone !== undefined) {
-                    if (this.dirtyPages !== null) this.markDirty(newIdx);
+                    if (this.dirtyBits !== null) this.markDirty(newIdx);
+                    this.bumpEpoch(newIdx);
                     newZone[newTile] = (newZone[newTile] | mask) >>> 0;
                 } else {
                     const alloc = this.allocateIfAbsentByIndex(newIdx);
@@ -294,7 +519,8 @@ export default class CollisionEngine {
                     const page = this.pages[oldIdx >>> 12];
                     const zone = page ? page[oldIdx & 0xfff] : undefined;
                     if (zone !== undefined) {
-                        if (this.dirtyPages !== null) this.markDirty(oldIdx);
+                        if (this.dirtyBits !== null) this.markDirty(oldIdx);
+                        this.bumpEpoch(oldIdx);
                         const ot = (oldX & 7) | ((oldZ & 7) << 3);
                         zone[ot] = (zone[ot] & invMask) >>> 0;
                         zone[ot + 1] = (zone[ot + 1] & invMask) >>> 0;
@@ -311,7 +537,7 @@ export default class CollisionEngine {
             }
             // Border 2x2: cache last zone across the 4 clear + 4 set writes (at most 2 zones for a 1-tile step), zero closures.
             const yBits = (oldY & 0x3) << 22;
-            const hasDirty = this.dirtyPages !== null;
+            const hasDirty = this.dirtyBits !== null;
             let lastIdx = -1;
             let lastZone: Uint32Array | undefined = undefined;
             for (let pass = 0; pass < 2; pass++) {
@@ -329,7 +555,10 @@ export default class CollisionEngine {
                             const page = this.pages[idx >>> 12];
                             z = page ? page[idx & 0xfff] : undefined;
                             if (z === undefined) z = this.allocateIfAbsentByIndex(idx);
-                            else if (hasDirty) this.markDirty(idx);
+                            else {
+                                if (hasDirty) this.markDirty(idx);
+                                this.bumpEpoch(idx);
+                            }
                             lastIdx = idx;
                             lastZone = z;
                         }
@@ -354,7 +583,8 @@ export default class CollisionEngine {
                 if ((zone[tile] & mask) === mask) {
                     return;
                 }
-                if (this.dirtyPages !== null) this.markDirty(idx);
+                if (this.dirtyBits !== null) this.markDirty(idx);
+                this.bumpEpoch(idx);
                 zone[tile] = (zone[tile] | mask) >>> 0;
                 return;
             }
@@ -363,7 +593,7 @@ export default class CollisionEngine {
             return;
         }
         const yBits = (y & 0x3) << 22;
-        const hasDirty = this.dirtyPages !== null;
+        const hasDirty = this.dirtyBits !== null;
         let lastIdx = -1;
         let lastZone: Uint32Array | undefined = undefined;
         for (let dx = 0; dx < size; dx++) {
@@ -384,6 +614,7 @@ export default class CollisionEngine {
                 if (zone !== undefined) {
                     if ((zone[tile] & mask) === mask) continue;
                     if (hasDirty) this.markDirty(idx);
+                    this.bumpEpoch(idx);
                     zone[tile] = (zone[tile] | mask) >>> 0;
                 } else {
                     const alloc = this.allocateIfAbsentByIndex(idx);
@@ -467,11 +698,13 @@ export default class CollisionEngine {
                 const srcTile = lx | (lz << 3);
                 if (stepX !== 0 || stepZ !== 0) {
                     const dstTile = (lx + stepX) | ((lz + stepZ) << 3);
-                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    if (this.dirtyBits !== null) this.markDirty(idx);
+                    this.bumpEpoch(idx);
                     zone[srcTile] = (zone[srcTile] & ~occMask) >>> 0;
                     zone[dstTile] = (zone[dstTile] | occMask) >>> 0;
                 } else if ((zone[srcTile] & occMask) !== occMask) {
-                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    if (this.dirtyBits !== null) this.markDirty(idx);
+                    this.bumpEpoch(idx);
                     zone[srcTile] = (zone[srcTile] | occMask) >>> 0;
                 }
             }
@@ -576,23 +809,27 @@ export default class CollisionEngine {
             if (stepX !== 0 || stepZ !== 0) {
                 const dstTile = ((srcX + stepX) & 7) | (((srcZ + stepZ) & 7) << 3);
                 if (dstIdx === srcIdx) {
-                    if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                    if (this.dirtyBits !== null) this.markDirty(srcIdx);
+                    this.bumpEpoch(srcIdx);
                     dstZone![srcTile] = (dstZone![srcTile] & ~occMask) >>> 0;
                     dstZone![dstTile] = (dstZone![dstTile] | occMask) >>> 0;
                 } else {
                     if (srcZone !== undefined) {
-                        if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                        if (this.dirtyBits !== null) this.markDirty(srcIdx);
+                        this.bumpEpoch(srcIdx);
                         srcZone[srcTile] = (srcZone[srcTile] & ~occMask) >>> 0;
                     } else {
                         const alloc = this.allocateIfAbsentByIndex(srcIdx);
                         alloc[srcTile] = (alloc[srcTile] & ~occMask) >>> 0;
                     }
-                    if (this.dirtyPages !== null) this.markDirty(dstIdx);
+                    if (this.dirtyBits !== null) this.markDirty(dstIdx);
+                    this.bumpEpoch(dstIdx);
                     dstZone![dstTile] = (dstZone![dstTile] | occMask) >>> 0;
                 }
             } else if (srcZone !== undefined) {
                 if ((srcZone[srcTile] & occMask) !== occMask) {
-                    if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                    if (this.dirtyBits !== null) this.markDirty(srcIdx);
+                    this.bumpEpoch(srcIdx);
                     srcZone[srcTile] = (srcZone[srcTile] | occMask) >>> 0;
                 }
             } else {
@@ -673,11 +910,13 @@ export default class CollisionEngine {
                 const srcTile = lx | (lz << 3);
                 if (stepX !== 0 || stepZ !== 0) {
                     const dstTile = (lx + stepX) | ((lz + stepZ) << 3);
-                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    if (this.dirtyBits !== null) this.markDirty(idx);
+                    this.bumpEpoch(idx);
                     zone[srcTile] = (zone[srcTile] & ~occMask) >>> 0;
                     zone[dstTile] = (zone[dstTile] | occMask) >>> 0;
                 } else if ((zone[srcTile] & occMask) !== occMask) {
-                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    if (this.dirtyBits !== null) this.markDirty(idx);
+                    this.bumpEpoch(idx);
                     zone[srcTile] = (zone[srcTile] | occMask) >>> 0;
                 }
             }
@@ -781,23 +1020,27 @@ export default class CollisionEngine {
             if (stepX !== 0 || stepZ !== 0) {
                 const dstTile = ((srcX + stepX) & 7) | (((srcZ + stepZ) & 7) << 3);
                 if (dstIdx === srcIdx) {
-                    if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                    if (this.dirtyBits !== null) this.markDirty(srcIdx);
+                    this.bumpEpoch(srcIdx);
                     dstZone![srcTile] = (dstZone![srcTile] & ~occMask) >>> 0;
                     dstZone![dstTile] = (dstZone![dstTile] | occMask) >>> 0;
                 } else {
                     if (srcZone !== undefined) {
-                        if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                        if (this.dirtyBits !== null) this.markDirty(srcIdx);
+                        this.bumpEpoch(srcIdx);
                         srcZone[srcTile] = (srcZone[srcTile] & ~occMask) >>> 0;
                     } else {
                         const alloc = this.allocateIfAbsentByIndex(srcIdx);
                         alloc[srcTile] = (alloc[srcTile] & ~occMask) >>> 0;
                     }
-                    if (this.dirtyPages !== null) this.markDirty(dstIdx);
+                    if (this.dirtyBits !== null) this.markDirty(dstIdx);
+                    this.bumpEpoch(dstIdx);
                     dstZone![dstTile] = (dstZone![dstTile] | occMask) >>> 0;
                 }
             } else if (srcZone !== undefined) {
                 if ((srcZone[srcTile] & occMask) !== occMask) {
-                    if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                    if (this.dirtyBits !== null) this.markDirty(srcIdx);
+                    this.bumpEpoch(srcIdx);
                     srcZone[srcTile] = (srcZone[srcTile] | occMask) >>> 0;
                 }
             } else {
@@ -876,7 +1119,8 @@ export default class CollisionEngine {
             if (occMask !== 0) {
                 const ot = lx | (lz << 3);
                 if (stepX !== 0 || stepZ !== 0) {
-                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    if (this.dirtyBits !== null) this.markDirty(idx);
+                    this.bumpEpoch(idx);
                     const invMask = ~occMask;
                     zone[ot] = (zone[ot] & invMask) >>> 0;
                     zone[ot + 1] = (zone[ot + 1] & invMask) >>> 0;
@@ -888,7 +1132,8 @@ export default class CollisionEngine {
                     zone[nt + 8] = (zone[nt + 8] | occMask) >>> 0;
                     zone[nt + 9] = (zone[nt + 9] | occMask) >>> 0;
                 } else if (((zone[ot] & zone[ot + 1] & zone[ot + 8] & zone[ot + 9]) & occMask) !== occMask) {
-                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    if (this.dirtyBits !== null) this.markDirty(idx);
+                    this.bumpEpoch(idx);
                     zone[ot] = (zone[ot] | occMask) >>> 0;
                     zone[ot + 1] = (zone[ot + 1] | occMask) >>> 0;
                     zone[ot + 8] = (zone[ot + 8] | occMask) >>> 0;
@@ -927,6 +1172,143 @@ export default class CollisionEngine {
                 if (
                     (this.get(srcX, srcZ + 2, y) & (CollisionFlag.BLOCK_NORTH_WEST | extraFlag)) === 0 &&
                     (this.get(srcX + 1, srcZ + 2, y) & (CollisionFlag.BLOCK_NORTH_EAST | extraFlag)) === 0
+                ) {
+                    stepZ = 1;
+                }
+            }
+        }
+
+        if (occMask !== 0) {
+            if (stepX !== 0 || stepZ !== 0) {
+                this.moveSquare(srcX, srcZ, y, srcX + stepX, srcZ + stepZ, y, 2, occMask);
+            } else {
+                this.ensureSquare(srcX, srcZ, y, 2, occMask);
+            }
+        }
+        return (stepX + 1) | ((stepZ + 1) << 2);
+    }
+
+    /**
+     * Fused 2x2 non-NORMAL collision strategy step + occupancy update (BLOCKED, INDOORS, OUTDOORS, LINE_OF_SIGHT).
+     * Mirrors PathingEntity.validateAndAdvanceStep (width === 2: checks cardinal X then Z, no diagonal).
+     */
+    step2x2StrategyAndOcc(y: number, srcX: number, srcZ: number, dx: number, dz: number, extraFlag: number, occMask: number, collision: CollisionType): number {
+        if (dx === 0 && dz === 0) {
+            if (occMask !== 0) {
+                this.ensureSquare(srcX, srcZ, y, 2, occMask);
+            }
+            return 5;
+        }
+        const lx = srcX & 7;
+        const lz = srcZ & 7;
+        let stepX = 0;
+        let stepZ = 0;
+
+        const minX = dx < 0 ? lx - 1 : lx;
+        const maxX = dx > 0 ? lx + 2 : lx + 1;
+        const minZ = dz < 0 ? lz - 1 : lz;
+        const maxZ = dz > 0 ? lz + 2 : lz + 1;
+
+        if (minX >= 0 && maxX <= 7 && minZ >= 0 && maxZ <= 7) {
+            const idx = ((srcX >> 3) & 0x7ff) | (((srcZ >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+            const page = this.pages[idx >>> 12];
+            const zone = page ? page[idx & 0xfff] : undefined;
+            if (zone === undefined) {
+                if (occMask !== 0) {
+                    this.ensureSquare(srcX, srcZ, y, 2, occMask);
+                }
+                return 5;
+            }
+            if (dx !== 0) {
+                if (dx < 0) {
+                    if (
+                        canMove(collision, zone[(lx - 1) | (lz << 3)], CollisionFlag.BLOCK_SOUTH_WEST | extraFlag) &&
+                        canMove(collision, zone[(lx - 1) | ((lz + 1) << 3)], CollisionFlag.BLOCK_NORTH_WEST | extraFlag)
+                    ) {
+                        stepX = -1;
+                    }
+                } else {
+                    if (
+                        canMove(collision, zone[(lx + 2) | (lz << 3)], CollisionFlag.BLOCK_SOUTH_EAST | extraFlag) &&
+                        canMove(collision, zone[(lx + 2) | ((lz + 1) << 3)], CollisionFlag.BLOCK_NORTH_EAST | extraFlag)
+                    ) {
+                        stepX = 1;
+                    }
+                }
+            }
+            if (stepX === 0 && dz !== 0) {
+                if (dz < 0) {
+                    if (
+                        canMove(collision, zone[lx | ((lz - 1) << 3)], CollisionFlag.BLOCK_SOUTH_WEST | extraFlag) &&
+                        canMove(collision, zone[(lx + 1) | ((lz - 1) << 3)], CollisionFlag.BLOCK_SOUTH_EAST | extraFlag)
+                    ) {
+                        stepZ = -1;
+                    }
+                } else {
+                    if (
+                        canMove(collision, zone[lx | ((lz + 2) << 3)], CollisionFlag.BLOCK_NORTH_WEST | extraFlag) &&
+                        canMove(collision, zone[(lx + 1) | ((lz + 2) << 3)], CollisionFlag.BLOCK_NORTH_EAST | extraFlag)
+                    ) {
+                        stepZ = 1;
+                    }
+                }
+            }
+            if (occMask !== 0) {
+                const ot = lx | (lz << 3);
+                if (stepX !== 0 || stepZ !== 0) {
+                    if (this.dirtyBits !== null) this.markDirty(idx);
+                    this.bumpEpoch(idx);
+                    const invMask = ~occMask;
+                    zone[ot] = (zone[ot] & invMask) >>> 0;
+                    zone[ot + 1] = (zone[ot + 1] & invMask) >>> 0;
+                    zone[ot + 8] = (zone[ot + 8] & invMask) >>> 0;
+                    zone[ot + 9] = (zone[ot + 9] & invMask) >>> 0;
+                    const nt = (lx + stepX) | ((lz + stepZ) << 3);
+                    zone[nt] = (zone[nt] | occMask) >>> 0;
+                    zone[nt + 1] = (zone[nt + 1] | occMask) >>> 0;
+                    zone[nt + 8] = (zone[nt + 8] | occMask) >>> 0;
+                    zone[nt + 9] = (zone[nt + 9] | occMask) >>> 0;
+                } else if (((zone[ot] & zone[ot + 1] & zone[ot + 8] & zone[ot + 9]) & occMask) !== occMask) {
+                    if (this.dirtyBits !== null) this.markDirty(idx);
+                    this.bumpEpoch(idx);
+                    zone[ot] = (zone[ot] | occMask) >>> 0;
+                    zone[ot + 1] = (zone[ot + 1] | occMask) >>> 0;
+                    zone[ot + 8] = (zone[ot + 8] | occMask) >>> 0;
+                    zone[ot + 9] = (zone[ot + 9] | occMask) >>> 0;
+                }
+            }
+            return (stepX + 1) | ((stepZ + 1) << 2);
+        }
+
+        if (dx !== 0) {
+            if (dx < 0) {
+                if (
+                    canMove(collision, this.get(srcX - 1, srcZ, y), CollisionFlag.BLOCK_SOUTH_WEST | extraFlag) &&
+                    canMove(collision, this.get(srcX - 1, srcZ + 1, y), CollisionFlag.BLOCK_NORTH_WEST | extraFlag)
+                ) {
+                    stepX = -1;
+                }
+            } else {
+                if (
+                    canMove(collision, this.get(srcX + 2, srcZ, y), CollisionFlag.BLOCK_SOUTH_EAST | extraFlag) &&
+                    canMove(collision, this.get(srcX + 2, srcZ + 1, y), CollisionFlag.BLOCK_NORTH_EAST | extraFlag)
+                ) {
+                    stepX = 1;
+                }
+            }
+        }
+        if (stepX === 0 && dz !== 0) {
+            if (dz < 0) {
+                if (
+                    canMove(collision, this.get(srcX, srcZ - 1, y), CollisionFlag.BLOCK_SOUTH_WEST | extraFlag) &&
+                    canMove(collision, this.get(srcX + 1, srcZ - 1, y), CollisionFlag.BLOCK_SOUTH_EAST | extraFlag)
+                ) {
+                    stepZ = -1;
+                }
+            } else {
+                if (
+                    canMove(collision, this.get(srcX, srcZ + 2, y), CollisionFlag.BLOCK_NORTH_WEST | extraFlag) &&
+                    canMove(collision, this.get(srcX + 1, srcZ + 2, y), CollisionFlag.BLOCK_NORTH_EAST | extraFlag)
                 ) {
                     stepZ = 1;
                 }
