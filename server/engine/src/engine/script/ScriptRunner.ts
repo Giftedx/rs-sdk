@@ -1,5 +1,6 @@
 import { appendFileSync } from 'fs';
 
+import NpcType from '#/cache/config/NpcType.js';
 import Entity from '#/engine/entity/Entity.js';
 import Loc from '#/engine/entity/Loc.js';
 import Npc from '#/engine/entity/Npc.js';
@@ -18,16 +19,18 @@ import NpcOps from '#/engine/script/handlers/NpcOps.js';
 import NumberOps from '#/engine/script/handlers/NumberOps.js';
 import ObjConfigOps from '#/engine/script/handlers/ObjConfigOps.js';
 import ObjOps from '#/engine/script/handlers/ObjOps.js';
-import PlayerOps from '#/engine/script/handlers/PlayerOps.js';
+import PlayerOps, { EMPTY_PLAYER_ITERATOR } from '#/engine/script/handlers/PlayerOps.js';
 import ServerOps from '#/engine/script/handlers/ServerOps.js';
 import StringOps from '#/engine/script/handlers/StringOps.js';
 import StructOps from '#/engine/script/handlers/StructOps.js';
 import ScriptFile from '#/engine/script/ScriptFile.js';
+import ScriptProvider from '#/engine/script/ScriptProvider.js';
 import { ScriptOpcode, ScriptOpcodeNameMap } from '#/engine/script/ScriptOpcode.js';
 import ScriptPointer from '#/engine/script/ScriptPointer.js';
 import ScriptState from '#/engine/script/ScriptState.js';
 import World from '#/engine/World.js';
 import Environment from '#/util/Environment.js';
+import JavaRandom from '#/util/JavaRandom.js';
 import { printError, printWarning } from '#/util/Logger.js';
 
 // Practice only: ACTION_TRACE_FILE names a file that gets one line for the first run of each script in this process.
@@ -359,6 +362,168 @@ export default class ScriptRunner {
                     const b = (intStack[--isp] ?? 0) | 0;
                     const a = (intStack[--isp] ?? 0) | 0;
                     intStack[isp++] = (a - b) | 0;
+                    break;
+                }
+                case ScriptOpcode.RANDOM: {
+                    const n = (intStack[isp - 1] ?? 0) | 0;
+                    intStack[isp - 1] = (JavaRandom.nextDouble() * n) | 0;
+                    break;
+                }
+                case ScriptOpcode.RANDOMINC: {
+                    const n = (intStack[isp - 1] ?? 0) | 0;
+                    intStack[isp - 1] = (JavaRandom.nextDouble() * (n + 1)) | 0;
+                    break;
+                }
+                case ScriptOpcode.ABS: {
+                    const v = (intStack[isp - 1] ?? 0) | 0;
+                    intStack[isp - 1] = v < 0 ? (-v | 0) : v;
+                    break;
+                }
+                case ScriptOpcode.MAP_CLOCK:
+                    intStack[isp++] = World.currentTick | 0;
+                    break;
+                case ScriptOpcode.NPC_TYPE: {
+                    const npc = intOperands[pc] === 0 ? state._activeNpc : state._activeNpc2;
+                    if (npc !== null && npc.type >= 0 && npc.type < NpcType.count) {
+                        intStack[isp++] = npc.type;
+                        break;
+                    }
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    table[opcode]!(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
+                    break;
+                }
+                case ScriptOpcode.NPC_COORD: {
+                    const npc = intOperands[pc] === 0 ? state._activeNpc : state._activeNpc2;
+                    if (npc !== null) {
+                        intStack[isp++] = ((npc.z & 0x3fff) | ((npc.x & 0x3fff) << 14) | ((npc.level & 0x3) << 28)) | 0;
+                        break;
+                    }
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    table[opcode]!(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
+                    break;
+                }
+                case ScriptOpcode.COORDX: {
+                    const coord = (intStack[isp - 1] ?? 0) | 0;
+                    if (coord >= 0 && coord <= 2147483647) {
+                        intStack[isp - 1] = (coord >> 14) & 0x3fff;
+                        break;
+                    }
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    table[opcode]!(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
+                    break;
+                }
+                case ScriptOpcode.COORDY: {
+                    const coord = (intStack[isp - 1] ?? 0) | 0;
+                    if (coord >= 0 && coord <= 2147483647) {
+                        intStack[isp - 1] = (coord >> 28) & 0x3;
+                        break;
+                    }
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    table[opcode]!(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
+                    break;
+                }
+                case ScriptOpcode.COORDZ: {
+                    const coord = (intStack[isp - 1] ?? 0) | 0;
+                    if (coord >= 0 && coord <= 2147483647) {
+                        intStack[isp - 1] = coord & 0x3fff;
+                        break;
+                    }
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    table[opcode]!(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
+                    break;
+                }
+                case ScriptOpcode.MOVECOORD: {
+                    const coord = (intStack[isp - 4] ?? 0) | 0;
+                    if (coord >= 0 && coord <= 2147483647) {
+                        const dx = (intStack[isp - 3] ?? 0) | 0;
+                        const dy = (intStack[isp - 2] ?? 0) | 0;
+                        const dz = (intStack[isp - 1] ?? 0) | 0;
+                        isp -= 3;
+                        const level = ((coord >> 28) & 0x3) + dy;
+                        const x = ((coord >> 14) & 0x3fff) + dx;
+                        const z = (coord & 0x3fff) + dz;
+                        intStack[isp - 1] = ((z & 0x3fff) | ((x & 0x3fff) << 14) | ((level & 0x3) << 28)) | 0;
+                        break;
+                    }
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    table[opcode]!(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
+                    break;
+                }
+                case ScriptOpcode.HUNTNEXT: {
+                    if (state.playerIterator === EMPTY_PLAYER_ITERATOR || state.playerIterator === null) {
+                        intStack[isp++] = 0;
+                        break;
+                    }
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    table[opcode]!(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
+                    break;
+                }
+                case ScriptOpcode.GOSUB_WITH_PARAMS: {
+                    if (state.fp < 50) {
+                        const proc = ScriptProvider.get(intOperands[pc]);
+                        if (proc) {
+                            state.pc = pc;
+                            state.isp = isp;
+                            state.gosubFrame(proc);
+                            script = state.script;
+                            opcodes = script.opcodes;
+                            intOperands = script.intOperands;
+                            intLocals = state.intLocals;
+                            pc = state.pc;
+                            isp = state.isp;
+                            break;
+                        }
+                    }
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    table[opcode]!(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
                     break;
                 }
                 case ScriptOpcode.RETURN:

@@ -1237,44 +1237,62 @@ export default class CollisionEngine {
             return (stepX + 1) | ((stepZ + 1) << 2);
         }
 
+        const yBits = (y & 0x3) << 22;
         if (dx !== 0) {
-            if (dx < 0) {
-                if (
-                    (this.get(srcX - 1, srcZ, y) & (CollisionFlag.BLOCK_SOUTH_WEST | extraFlag)) === 0 &&
-                    (this.get(srcX - 1, srcZ + 1, y) & (CollisionFlag.BLOCK_NORTH_WEST | extraFlag)) === 0
-                ) {
-                    stepX = -1;
+            const tx = dx < 0 ? srcX - 1 : srcX + 2;
+            const zxBits = (tx >> 3) & 0x7ff;
+            const tlx = tx & 7;
+            const b0 = (dx < 0 ? CollisionFlag.BLOCK_SOUTH_WEST : CollisionFlag.BLOCK_SOUTH_EAST) | extraFlag;
+            const b1 = (dx < 0 ? CollisionFlag.BLOCK_NORTH_WEST : CollisionFlag.BLOCK_NORTH_EAST) | extraFlag;
+            if (lz < 7) {
+                const idx0 = zxBits | (((srcZ >> 3) & 0x7ff) << 11) | yBits;
+                const p0 = this.pages[idx0 >>> 12];
+                const z0 = p0 ? p0[idx0 & 0xfff] : undefined;
+                if (z0 !== undefined && (z0[tlx | (lz << 3)] & b0) === 0 && (z0[tlx | ((lz + 1) << 3)] & b1) === 0) {
+                    stepX = dx;
                 }
-            } else {
-                if (
-                    (this.get(srcX + 2, srcZ, y) & (CollisionFlag.BLOCK_SOUTH_EAST | extraFlag)) === 0 &&
-                    (this.get(srcX + 2, srcZ + 1, y) & (CollisionFlag.BLOCK_NORTH_EAST | extraFlag)) === 0
-                ) {
-                    stepX = 1;
-                }
+            } else if ((this.get(tx, srcZ, y) & b0) === 0 && (this.get(tx, srcZ + 1, y) & b1) === 0) {
+                stepX = dx;
             }
         }
         if (stepX === 0 && dz !== 0) {
-            if (dz < 0) {
-                if (
-                    (this.get(srcX, srcZ - 1, y) & (CollisionFlag.BLOCK_SOUTH_WEST | extraFlag)) === 0 &&
-                    (this.get(srcX + 1, srcZ - 1, y) & (CollisionFlag.BLOCK_SOUTH_EAST | extraFlag)) === 0
-                ) {
-                    stepZ = -1;
+            const tz = dz < 0 ? srcZ - 1 : srcZ + 2;
+            const zzBits = (((tz >> 3) & 0x7ff) << 11) | yBits;
+            const tlz = (tz & 7) << 3;
+            const b0 = (dz < 0 ? CollisionFlag.BLOCK_SOUTH_WEST : CollisionFlag.BLOCK_NORTH_WEST) | extraFlag;
+            const b1 = (dz < 0 ? CollisionFlag.BLOCK_SOUTH_EAST : CollisionFlag.BLOCK_NORTH_EAST) | extraFlag;
+            if (lx < 7) {
+                const idx0 = ((srcX >> 3) & 0x7ff) | zzBits;
+                const p0 = this.pages[idx0 >>> 12];
+                const z0 = p0 ? p0[idx0 & 0xfff] : undefined;
+                if (z0 !== undefined && (z0[lx | tlz] & b0) === 0 && (z0[(lx + 1) | tlz] & b1) === 0) {
+                    stepZ = dz;
                 }
-            } else {
-                if (
-                    (this.get(srcX, srcZ + 2, y) & (CollisionFlag.BLOCK_NORTH_WEST | extraFlag)) === 0 &&
-                    (this.get(srcX + 1, srcZ + 2, y) & (CollisionFlag.BLOCK_NORTH_EAST | extraFlag)) === 0
-                ) {
-                    stepZ = 1;
-                }
+            } else if ((this.get(srcX, tz, y) & b0) === 0 && (this.get(srcX + 1, tz, y) & b1) === 0) {
+                stepZ = dz;
             }
         }
 
         if (occMask !== 0) {
             if (stepX !== 0 || stepZ !== 0) {
                 this.moveSquare(srcX, srcZ, y, srcX + stepX, srcZ + stepZ, y, 2, occMask);
+            } else if (lx <= 6 && lz <= 6) {
+                const srcIdx = ((srcX >> 3) & 0x7ff) | (((srcZ >> 3) & 0x7ff) << 11) | yBits;
+                const sp = this.pages[srcIdx >>> 12];
+                const sz = sp ? sp[srcIdx & 0xfff] : undefined;
+                if (sz !== undefined) {
+                    const ot = lx | (lz << 3);
+                    if (((sz[ot] & sz[ot + 1] & sz[ot + 8] & sz[ot + 9]) & occMask) !== occMask) {
+                        if (this.dirtyBits !== null) this.markDirty(srcIdx);
+                        this.bumpEpoch(srcIdx);
+                        sz[ot] = (sz[ot] | occMask) >>> 0;
+                        sz[ot + 1] = (sz[ot + 1] | occMask) >>> 0;
+                        sz[ot + 8] = (sz[ot + 8] | occMask) >>> 0;
+                        sz[ot + 9] = (sz[ot + 9] | occMask) >>> 0;
+                    }
+                } else {
+                    this.ensureSquare(srcX, srcZ, y, 2, occMask);
+                }
             } else {
                 this.ensureSquare(srcX, srcZ, y, 2, occMask);
             }
