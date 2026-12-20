@@ -20,14 +20,17 @@ function testPattern(pattern: string | RegExp, value: string): boolean {
 }
 
 /**
- * A player's name as the game displays it ("Acct 74e9ad") plus the login form
- * it came from ("acct_74e9ad": lowercased, spaces back to underscores). The
- * game title-cases login names and turns underscores into spaces, so matching
- * only the displayed form can't find a player by the name it logged in with.
+ * A player's name as the game displays it ("Acct 74e9ad") plus normalized space
+ * and login forms ("acct_74e9ad": lowercased, spaces/NBSP/hyphens mapped to
+ * underscores). Single-character replacement preserves separator counts.
  */
 export function playerNameForms(name: string): string[] {
-    const login = name.toLowerCase().replace(/ /g, '_');
-    return login === name ? [name] : [name, login];
+    const forms = [name];
+    const spaced = name.replace(/[\u00a0-]/g, ' ');
+    if (!forms.includes(spaced)) forms.push(spaced);
+    const login = name.toLowerCase().replace(/[\u00a0 -]/g, '_');
+    if (!forms.includes(login)) forms.push(login);
+    return forms;
 }
 
 /**

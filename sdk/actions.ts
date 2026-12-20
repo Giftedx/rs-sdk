@@ -312,7 +312,9 @@ export class BotActions {
                 // 0 is only a fallback for optionless dialogs mid-transition.
                 const first = state.dialog.options[0];
                 await this.sdk.sendClickDialog(first?.index ?? 0);
-                await this.sdk.waitForStateChange(2000).catch(() => {});
+                await this.sdk.waitForStateChange(2000).catch(() => {
+                    throwIfExecutionAborted();
+                });
                 continue;
             }
 
@@ -323,7 +325,9 @@ export class BotActions {
             if (state.interface?.isOpen && !state.shop?.isOpen && !state.bank?.isOpen && !state.ge?.isOpen
                 && !NEVER_AUTO_CLOSE.has(state.interface.interfaceId)) {
                 await this.sdk.sendCloseModal();
-                await this.sdk.waitForStateChange(2000).catch(() => {});
+                await this.sdk.waitForStateChange(2000).catch(() => {
+                    throwIfExecutionAborted();
+                });
                 continue;
             }
 
@@ -349,6 +353,7 @@ export class BotActions {
                 && !NEVER_AUTO_CLOSE.has(state.interface.interfaceId));
 
         while (Date.now() < deadline) {
+            throwIfExecutionAborted();
             let current = this.sdk.getState();
 
             if (current && hasSafeBlockingUI(current)) {
@@ -360,7 +365,9 @@ export class BotActions {
                 if (current && hasSafeBlockingUI(current)) {
                     const remaining = deadline - Date.now();
                     if (remaining <= 0) break;
-                    await this.sdk.waitForStateChange(Math.min(remaining, 2_000)).catch(() => {});
+                    await this.sdk.waitForStateChange(Math.min(remaining, 2_000)).catch(() => {
+                        throwIfExecutionAborted();
+                    });
                     continue;
                 }
             }
@@ -371,7 +378,9 @@ export class BotActions {
 
             const remaining = deadline - Date.now();
             if (remaining <= 0) break;
-            await this.sdk.waitForStateChange(Math.min(remaining, 2_000)).catch(() => {});
+            await this.sdk.waitForStateChange(Math.min(remaining, 2_000)).catch(() => {
+                throwIfExecutionAborted();
+            });
         }
 
         throw new Error('waitForActionCondition timed out');
@@ -1843,6 +1852,7 @@ export class BotActions {
         const startTime = Date.now();
 
         while (Date.now() - startTime < timeout) {
+            throwIfExecutionAborted();
             try {
                 await this.sdk.waitForCondition(s => {
                     if (s.interface?.isOpen === true || s.dialog?.isOpen === true) return true;
@@ -1870,6 +1880,7 @@ export class BotActions {
                     continue;
                 }
             } catch {
+                throwIfExecutionAborted();
                 // Timeout on waitForCondition, loop will continue or exit
             }
         }
@@ -1895,6 +1906,7 @@ export class BotActions {
             await this.sdk.waitForCondition(s => !s.interface?.isOpen, timeout);
             return { success: true, message: 'Interface closed' };
         } catch {
+            throwIfExecutionAborted();
             await this.sdk.sendCloseModal();
             await this.sdk.waitForTicks(1);
 
@@ -1925,6 +1937,7 @@ export class BotActions {
             await this.sdk.waitForCondition(closed, timeout);
             return { success: true, message: 'Bank closed' };
         } catch {
+            throwIfExecutionAborted();
             await this.sdk.sendCloseModal();
             await this.sdk.waitForTicks(1);
             const finalState = this.sdk.getState();
@@ -2033,6 +2046,7 @@ export class BotActions {
                 reason: quantity.complete ? undefined : 'partial_fill',
             };
         } catch {
+            throwIfExecutionAborted();
             return {
                 success: false,
                 message: `Timeout waiting for ${item.name} to be deposited`,
@@ -2095,6 +2109,7 @@ export class BotActions {
             try {
                 await this.sdk.waitForCondition(s => s.bank.noteMode === asNote, 3000);
             } catch {
+                throwIfExecutionAborted();
                 return {
                     success: false,
                     message: `Bank ${asNote ? 'note' : 'item'} withdrawal toggle did not register`,
@@ -2147,6 +2162,7 @@ export class BotActions {
                 reason: quantity.complete ? undefined : 'partial_fill',
             };
         } catch {
+            throwIfExecutionAborted();
             return {
                 success: false,
                 message: `Timeout waiting for ${bankItem.name} to be withdrawn`,
@@ -2224,6 +2240,7 @@ export class BotActions {
 
         let failReason: 'busy' | 'unreached' | null = null;
         while (Date.now() < deadline) {
+            throwIfExecutionAborted();
             failReason = null;
             const current = resolvePlayer();
             if (current) player = current;
@@ -2256,7 +2273,9 @@ export class BotActions {
                         msgBaseline = this.helpers.getMessageTick();
                         await this.sdk.waitForCondition(
                             () => false, BUSY_RETRY_DELAY
-                        ).catch(() => {});
+                        ).catch(() => {
+                            throwIfExecutionAborted();
+                        });
                         continue;
                     }
                     return { success: false, message: `${player.name} is busy at the moment`, reason: failReason };
@@ -2269,7 +2288,10 @@ export class BotActions {
                 if (!partner) {
                     const settled = await this.sdk.waitForCondition(
                         s => !!s.trade?.partner || s.trade?.isOpen !== true, 2_000
-                    ).catch(() => null);
+                    ).catch(() => {
+                        throwIfExecutionAborted();
+                        return null;
+                    });
                     partner = settled?.trade?.partner ?? this.sdk.getTradeState().partner;
                 }
                 if (!this.sdk.getTradeState().isOpen) continue; // closed while settling
@@ -2279,6 +2301,7 @@ export class BotActions {
                 }
                 return { success: true, message: `Trade opened with ${partner ?? player.name}` };
             } catch {
+                throwIfExecutionAborted();
                 // No response yet - re-request and keep waiting until deadline.
             }
         }
@@ -2326,6 +2349,7 @@ export class BotActions {
                     return { success: false, message: `${item.name} is not tradeable`, reason: 'untradeable' };
                 }
             } catch {
+                throwIfExecutionAborted();
                 return { success: false, message: `Timeout offering ${item.name}`, reason: 'timeout' };
             }
         }
@@ -2364,6 +2388,7 @@ export class BotActions {
                     return t.myAccepted;                             // registered, waiting on partner
                 }, Math.max(1, deadline - Date.now()));
             } catch {
+                throwIfExecutionAborted();
                 return { success: false, message: 'No visible response to accept', reason: 'timeout' };
             }
 
@@ -2405,6 +2430,7 @@ export class BotActions {
             try {
                 await this.waitForActionCondition(s => s.trade?.isOpen !== true, Math.max(1, deadline - Date.now()));
             } catch {
+                throwIfExecutionAborted();
                 return { success: false, message: 'Trade screen did not close', reason: 'timeout' };
             }
             if (await this.tradeClosedForGood()) {
@@ -2496,6 +2522,7 @@ export class BotActions {
         };
 
         while (true) {
+            throwIfExecutionAborted();
             if (until?.()) {
                 return { success: true, message: `Stop condition met after ${completed()} completed trade(s) (${trades.length} session(s))`, trades, reason: 'until' };
             }
@@ -2530,6 +2557,7 @@ export class BotActions {
                     await this.waitForActionCondition(s => s.trade?.isOpen === true, 10_000);
                     sessionOpen = true;
                 } catch {
+                    throwIfExecutionAborted();
                     continue;
                 }
             }
@@ -2617,11 +2645,14 @@ export class BotActions {
         // backlogs this client's own update stream by whole minutes - the
         // trade advances server-side while both clients read stale screens.
         const waitForNextTick = async () => {
+            throwIfExecutionAborted();
             const tick = this.sdk.getState()?.tick ?? 0;
             await this.sdk.waitForCondition(
                 s => s.tick > tick,
                 Math.min(2_000, Math.max(1, deadline - Date.now()))
-            ).catch(() => {});
+            ).catch(() => {
+                throwIfExecutionAborted();
+            });
         };
 
         // 2. Offer screen: accept whenever the partner's visible offer passes
@@ -2710,7 +2741,9 @@ export class BotActions {
     private async tradeClosedForGood(): Promise<boolean> {
         for (let i = 0; i < 2; i++) {
             if (this.sdk.getTradeState().isOpen) return false;
-            await this.sdk.waitForTicks(1).catch(() => {});
+            await this.sdk.waitForTicks(1).catch(() => {
+                throwIfExecutionAborted();
+            });
         }
         return !this.sdk.getTradeState().isOpen;
     }
@@ -2729,7 +2762,9 @@ export class BotActions {
         offers: { mine: TradeItem[]; theirs: TradeItem[] } = { mine: [], theirs: [] }
     ): Promise<TradeResult> {
         // Let the post-trade inventory update land before diffing.
-        await this.sdk.waitForTicks(1).catch(() => {});
+        await this.sdk.waitForTicks(1).catch(() => {
+            throwIfExecutionAborted();
+        });
 
         const declined = this.helpers.findRefusal(sessionBaseline, ['declined trade']);
         const noSpace = this.helpers.findRefusal(sessionBaseline, ['enough inventory space']);
@@ -2741,7 +2776,9 @@ export class BotActions {
 
         const offerGone = () => offers.mine.length > 0 && shortfall(offers.mine, lost).length === 0;
         if (!accepted && !declined && !noSpace && offerGone()) {
-            await this.sdk.waitForTicks(1).catch(() => {});
+            await this.sdk.waitForTicks(1).catch(() => {
+                throwIfExecutionAborted();
+            });
             ({ gained, lost } = diff());
             if (offerGone()) {
                 accepted = 'inferred';
@@ -2754,7 +2791,9 @@ export class BotActions {
             // the close - don't report received items as missing (or the
             // received list as empty) while the delta is still in flight.
             for (let i = 0; i < 2 && shortfall(offers.theirs, gained).length > 0; i++) {
-                await this.sdk.waitForTicks(1).catch(() => {});
+                await this.sdk.waitForTicks(1).catch(() => {
+                    throwIfExecutionAborted();
+                });
                 ({ gained, lost } = diff());
             }
             const gaveText = lost.length ? lost.map(i => `${i.name} x${i.count}`).join(', ') : 'nothing';

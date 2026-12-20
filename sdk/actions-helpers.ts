@@ -49,6 +49,8 @@ export const NO_RUNES_REFUSALS = [
     "don't have enough"
 ] as const;
 
+const PASSAGE_LOC_RE = /door|gate|fence|barrier|pen\b/i;
+
 export class ActionHelpers {
     constructor(private sdk: BotSDK) {}
 
@@ -154,8 +156,11 @@ export class ActionHelpers {
      * @returns true if something was successfully opened
      */
     async tryOpenBlockingDoor(maxDistance: number = 15): Promise<boolean> {
-        // Look for any loc with an "Open" option - covers doors, gates, fences, pens, etc.
+        // Only treat passage locs (doors, gates, fences, barriers, pens) as blocking doors,
+        // ignoring furniture such as drawers, chests, and cupboards with an "Open" option.
         const openables = this.sdk.getNearbyLocs()
+            .filter(l => PASSAGE_LOC_RE.test(l.name))
+            .filter(l => l.reachable !== false)
             .filter(l => l.optionsWithIndex.some(o => /^open$/i.test(o.text)))
             .filter(l => l.distance <= maxDistance)
             .sort((a, b) => a.distance - b.distance);
@@ -435,16 +440,19 @@ export class ActionHelpers {
      */
     async openDoorAt(doorX: number, doorZ: number): Promise<'opened' | 'already_open' | 'locked' | 'cant_reach' | 'not_found'> {
         const locs = this.sdk.getNearbyLocs();
-        const door = locs.find(l => l.x === doorX && l.z === doorZ);
+        let door = locs.find(l => l.x === doorX && l.z === doorZ);
         if (!door) return 'not_found';
+        if (door.name && !PASSAGE_LOC_RE.test(door.name)) return 'not_found';
 
-        const openOpt = door.optionsWithIndex.find(o => /^open$/i.test(o.text));
+        let openOpt = door.optionsWithIndex.find(o => /^open$/i.test(o.text));
         if (!openOpt) return 'already_open'; // Already open (has Close option instead)
 
         // Helper: attempt interact and wait for result
         const tryInteract = async (): Promise<'opened' | 'locked' | 'cant_reach' | 'timeout'> => {
+            const targetDoor = door!;
+            const targetOpt = openOpt!;
             const msgBaseline = this.getMessageTick();
-            await this.sdk.sendInteractLoc(doorX, doorZ, door.id, openOpt.opIndex);
+            await this.sdk.sendInteractLoc(doorX, doorZ, targetDoor.id, targetOpt.opIndex);
 
             try {
                 let failReason: 'locked' | 'cant_reach' | null = null;
@@ -457,7 +465,7 @@ export class ActionHelpers {
                         }
                     }
                     const doorNow = state.nearbyLocs.find(l =>
-                        l.x === doorX && l.z === doorZ && l.id === door.id
+                        l.x === doorX && l.z === doorZ && l.id === targetDoor.id
                     );
                     if (!doorNow) return true; // Door gone = opened
                     return !doorNow.optionsWithIndex.some(o => /^open$/i.test(o.text));
@@ -467,7 +475,7 @@ export class ActionHelpers {
 
                 // Verify door actually opened
                 const doorAfter = this.sdk.getState()?.nearbyLocs.find(l =>
-                    l.x === doorX && l.z === doorZ && l.id === door.id
+                    l.x === doorX && l.z === doorZ && l.id === targetDoor.id
                 );
                 if (!doorAfter || !doorAfter.optionsWithIndex.some(o => /^open$/i.test(o.text))) {
                     return 'opened';
@@ -478,15 +486,28 @@ export class ActionHelpers {
             }
         };
 
-        // Attempt 1: interact directly — let the game server walk us to the door
-        const result1 = await tryInteract();
-        if (result1 === 'opened') return 'opened';
-        if (result1 === 'locked') return 'locked';
+        // Attempt 1: when reachable (or reachability unknown), interact directly so the server walks+opens in one click.
+        // Skip straight to walkAdjacentTo when the loc is explicitly unreachable to avoid burning the 8s timeout.
+        if (door.reachable !== false) {
+            const result1 = await tryInteract();
+            if (result1 === 'opened') return 'opened';
+            if (result1 === 'locked') return 'locked';
+        }
 
         // Attempt 2: walk adjacent manually then retry interact
         // This handles cases where server-side pathfinding can't route through the closed door
         const adjacent = await this.walkAdjacentTo(doorX, doorZ);
-        if (!adjacent) return 'cant_reach';
+        if (door.reachable === false) {
+            const fresh = this.sdk.getNearbyLocs().find(l => l.x === doorX && l.z === doorZ);
+            if (!fresh || (fresh.name && !PASSAGE_LOC_RE.test(fresh.name))) return 'not_found';
+            const freshOpenOpt = fresh.optionsWithIndex.find(o => /^open$/i.test(o.text));
+            if (!freshOpenOpt) return 'already_open';
+            if (!adjacent || fresh.reachable === false) return 'cant_reach';
+            door = fresh;
+            openOpt = freshOpenOpt;
+        } else if (!adjacent) {
+            return 'cant_reach';
+        }
 
         const result2 = await tryInteract();
         if (result2 === 'opened') return 'opened';
