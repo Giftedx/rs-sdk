@@ -87,6 +87,15 @@ const ROCK_ID_TO_ORE: Record<number, string> = {
     2491: 'rune essence',
 };
 
+/** The id of the bot_delayed varp of the rs-sdk practice server (content player/configs/bot.varp). */
+export const BOT_DELAYED_VARP = 1003;
+
+/** `delayed` from the bot_delayed varp: 2 delayed, 1 free, 0 (or missing) not sent by this server. */
+export function botDelayed(varps: ArrayLike<number> | undefined): { delayed?: boolean } {
+    const value = varps?.[BOT_DELAYED_VARP];
+    return value === 2 ? { delayed: true } : value === 1 ? { delayed: false } : {};
+}
+
 export class BotStateCollector implements ScanProvider {
     private client: Client;
     // Combat event tracking
@@ -635,7 +644,8 @@ export class BotStateCollector implements ScanProvider {
             isDead,
             lifeId: this.lifeId,
             respawnCount: this.respawnCount,
-            lastDeathTick: this.lastDeathTick
+            lastDeathTick: this.lastDeathTick,
+            ...botDelayed(c.var)
         };
     }
 

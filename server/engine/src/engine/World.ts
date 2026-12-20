@@ -961,6 +961,8 @@ class World {
                     player.safeZ = player.z;
                     player.safeLevel = player.level;
                 }
+
+                player.syncBotDelayed();
             } catch (err) {
                 console.error(err);
                 console.warn(`[LOGOUT DEBUG] Server exception during player tick for ${player.username} - forcing logout`);

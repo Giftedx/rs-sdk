@@ -331,6 +331,11 @@ export interface PlayerState {
     respawnCount: number;
     /** Public game tick when death was last observed, or null if none was observed. */
     lastDeathTick: number | null;
+    /**
+     * True when the engine refuses a command next tick because a server script holds the player (p_delay), false when
+     * it runs one. Only a server that sends the bot_delayed varp (the rs-sdk practice server) sets it: absent otherwise.
+     */
+    delayed?: boolean;
 }
 
 // Combat style state

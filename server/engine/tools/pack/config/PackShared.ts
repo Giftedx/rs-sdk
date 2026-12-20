@@ -783,7 +783,8 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, -1397499701);
+                // Includes the fork's bot_delayed varp at 1003 after the upstream slots.
+                return Packet.checkcrc(client.data, 0, client.pos, 1029493292);
             }
         );
     }
