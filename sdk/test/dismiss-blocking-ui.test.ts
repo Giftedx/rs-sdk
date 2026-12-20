@@ -47,18 +47,21 @@ function mount(states: BotWorldState[]): { bot: BotActions; calls: number[] } {
 }
 
 describe('openBank()', () => {
-    for (const during of ['continue', 'walk', 'booth'] as const) {
-        test(`bank opens during ${during} with only the necessary interactions`, async () => {
+    for (const during of ['continue', 'walk', 'booth', 'stale', 'staleAfterWalk'] as const) {
+        test(`sends only the necessary interactions for bank state: ${during}`, async () => {
             const sdk = new BotSDK({ botUsername: 'test' });
             const bot = new BotActions(sdk);
             let bankOpen = false;
             const calls: string[] = [];
-            const booth = { name: 'Bank booth', x: 2655, z: 3284, id: 1, distance: during === 'walk' ? 3 : 1,
+            const walk = during === 'walk' || during === 'staleAfterWalk';
+            const booth = { name: 'Bank booth', x: 2655, z: 3284, id: 1, distance: walk ? 3 : 1,
                 optionsWithIndex: [{ text: 'Bank', opIndex: 2 }] };
             Object.assign(sdk, {
                 getState: () => ({
-                    dialog: { isOpen: calls.length === 0 && during !== 'walk', options: [makeOption(1, 'Continue')] },
-                    interface: { isOpen: bankOpen }, bank: { isOpen: bankOpen }, gameMessages: [],
+                    dialog: { isOpen: calls.length === 0 && !walk && during !== 'stale', options: [makeOption(1, 'Continue')] },
+                    interface: { isOpen: bankOpen },
+                    bank: { isOpen: bankOpen || during === 'stale' || (during === 'staleAfterWalk' && calls.includes('walk')) },
+                    gameMessages: [],
                 }),
                 findNearbyNpc: () => undefined,
                 getNearbyLocs: () => [booth],
@@ -68,10 +71,12 @@ describe('openBank()', () => {
                 sendInteractLoc: async () => { calls.push('booth'); bankOpen = true; },
             });
             Object.assign(bot, {
-                walkTo: async () => { calls.push('walk'); bankOpen = true; return { success: true }; },
+                walkTo: async () => { calls.push('walk'); bankOpen = during === 'walk'; return { success: true }; },
             });
             expect((await bot.openBank()).success).toBe(true);
-            expect(calls).toEqual(during === 'booth' ? ['continue', 'booth'] : [during]);
+            expect(calls).toEqual(during === 'booth' ? ['continue', 'booth']
+                : during === 'stale' ? ['booth'] : during === 'staleAfterWalk' ? ['walk', 'booth'] : [during]);
+            expect(bankOpen).toBe(true);
         });
     }
 });

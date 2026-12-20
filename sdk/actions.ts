@@ -1803,7 +1803,8 @@ export class BotActions {
 
         // A pending banker interaction can finish when the last dialog clears.
         // Clicking the booth again closes that bank before the next withdrawal.
-        if (this.sdk.getState()?.bank?.isOpen) {
+        const afterDialog = this.sdk.getState();
+        if (afterDialog?.interface?.isOpen && afterDialog.bank?.isOpen) {
             return { success: true, message: 'Bank already open' };
         }
 
@@ -1823,7 +1824,8 @@ export class BotActions {
             if (!walkResult.success) {
                 return { success: false, message: `Cannot reach bank: ${walkResult.message}`, reason: 'cant_reach' };
             }
-            if (this.sdk.getState()?.bank?.isOpen) {
+            const afterWalk = this.sdk.getState();
+            if (afterWalk?.interface?.isOpen && afterWalk.bank?.isOpen) {
                 return { success: true, message: 'Bank already open' };
             }
         }
