@@ -332,9 +332,19 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             World.currentTick = 105;
             w.npcProcessCursor = -1;
             w.processNpcs();
-            w.processCleanup();
+            // Distant SoA move stays lazy (no dirtyCleanup push until synced) and same-tick sync materializes walkDir/stepsTaken!
+            expect(w.dirtyCleanupNpcsA.length).toBe(0);
+            World.syncNpcFromSoa(npc);
             expect(npc.x).toBe(sx + 1);
             expect(npc.z).toBe(sz);
+            expect(npc.lastTickX).toBe(sx);
+            expect(npc.stepsTaken).toBe(1);
+            expect(npc.walkDir).not.toBe(-1);
+            expect(w.dirtyCleanupNpcsA.length).toBe(1);
+            w.processCleanup();
+            expect(npc.walkDir).toBe(-1);
+            expect(npc.stepsTaken).toBe(0);
+            expect(npc.lastTickX).toBe(sx + 1);
             expect(World.isNpcFastPromoted(nid)).toBe(true);
 
             // After moving on tick 105 (and cleanup), demoting before tick 106 must restore exact lazy clocks:
@@ -396,13 +406,19 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             w.processCleanup();
             // Tick 108 allocated the zone and stayed at sx; tick 109 MUST move east off sx (not stay frozen!).
             expect(collisionFlags.isZoneAllocated(sx, sz, 0)).toBe(true);
+            World.syncNpcFromSoa(npc);
             expect(npc.x).toBe(sx);
 
             World.currentTick = 109;
             w.npcProcessCursor = -1;
             w.processNpcs();
             w.processCleanup();
+            // Sync via World.getNpc(nid) after cleanup: must materialize post-cleanup idle state (walkDir=-1, stepsTaken=0).
+            expect(World.getNpc(nid)).toBe(npc);
             expect(npc.x).toBe(sx + 1);
+            expect(npc.lastTickX).toBe(sx + 1);
+            expect(npc.walkDir).toBe(-1);
+            expect(npc.stepsTaken).toBe(0);
 
             // NONE inherits WANDER's counter until its first successful step, even if blocked at promotion.
             npc.clearInteraction();
@@ -415,18 +431,75 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             w.processNpcs();
             w.processCleanup();
             expect(World.isNpcFastPromoted(nid)).toBe(true);
+            World.syncNpcFromSoa(npc);
             expect(npc.x).toBe(sx + 1);
             expect(npc.stuckCounter).toBe(1);
 
-            collisionFlags.remove(sx + 2, sz, 0, CollisionFlag.LOC);
+            // Occupancy safety: if another entity clears NPC_OCC on this tile while the NPC is blocked,
+            // the next tick MUST detect missing occMask and re-apply NPC_OCC on (sx + 1, sz)!
+            collisionFlags.add(sx + 1, sz, 0, CollisionFlag.NPC_OCC);
             World.currentTick = 111;
+            w.npcProcessCursor = -1;
+            w.processNpcs(); // stuck on (sx+1, sz) -> east LOC at (sx+2, sz)
+            w.processCleanup();
+            collisionFlags.remove(sx + 1, sz, 0, CollisionFlag.NPC_OCC);
+            expect(collisionFlags.get(sx + 1, sz, 0) & CollisionFlag.NPC_OCC).toBe(0);
+            World.currentTick = 112;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(collisionFlags.get(sx + 1, sz, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+
+            // Removing the static LOC bumps zoneEpoch -> tick 113 MUST immediately move east and clear stuckCounter on demote!
+            collisionFlags.remove(sx + 2, sz, 0, CollisionFlag.LOC);
+            World.currentTick = 113;
             w.npcProcessCursor = -1;
             w.processNpcs();
             w.processCleanup();
             expect(World.isNpcFastPromoted(nid)).toBe(true);
-            expect(npc.x).toBe(sx + 2);
             World.demoteNpcFast(npc);
+            expect(npc.x).toBe(sx + 2);
             expect(npc.stuckCounter).toBe(0);
+
+            // Border stuck test: place NPC on zone east border (lx = 7) facing static LOC at (bx + 1, sz) in next zone.
+            const bx = (sx & ~7) + 7; // lx === 7
+            collisionFlags.allocateIfAbsent(bx, sz, 0);
+            collisionFlags.allocateIfAbsent(bx + 1, sz, 0);
+            collisionFlags.add(bx + 1, sz, 0, CollisionFlag.LOC);
+            npc.x = bx;
+            npc.z = sz;
+            npc.lastTickX = bx;
+            npc.lastTickZ = sz;
+            npc.lastStepX = bx;
+            npc.lastStepZ = sz;
+            npc.queueWaypoint(bx + 1, sz);
+            World.currentTick = 114;
+            w.npcProcessCursor = -1;
+            w.processNpcs(); // promotes at border
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+            World.currentTick = 115;
+            w.npcProcessCursor = -1;
+            w.processNpcs(); // hits border static wall
+            w.processCleanup();
+            // Unrelated NPC_OCC churn in the zone must NOT move the NPC.
+            collisionFlags.add(bx - 1, sz, 0, CollisionFlag.NPC_OCC);
+            collisionFlags.remove(bx - 1, sz, 0, CollisionFlag.NPC_OCC);
+            World.currentTick = 116;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            World.syncNpcFromSoa(npc);
+            expect(npc.x).toBe(bx);
+            // Opening the border static wall -> tick 117 crosses the zone border immediately!
+            collisionFlags.remove(bx + 1, sz, 0, CollisionFlag.LOC);
+            World.currentTick = 117;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            World.demoteNpcFast(npc);
+            expect(npc.x).toBe(bx + 1);
+            collisionFlags.deallocateIfPresent(bx + 1, sz, 0);
         } finally {
             Math.random = origRand;
         }

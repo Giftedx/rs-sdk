@@ -176,6 +176,7 @@ export class HuntIterator extends ZoneScanIterator<Entity> {
 
         if (this.type === HuntModeType.NPC) {
             const npc = entity as Npc;
+            World.syncNpcFromSoa(npc);
             if (this.checkType !== -1 && npc.type !== this.checkType) {
                 return false;
             }
@@ -340,6 +341,7 @@ abstract class ZoneNpcScanIterator implements IterableIterator<Npc> {
             if (World.currentTick > this.tick) {
                 throw new Error(this.tickError);
             }
+            World.syncNpcFromSoa(npc);
             if (this.accept(npc)) {
                 return { value: npc, done: false };
             }

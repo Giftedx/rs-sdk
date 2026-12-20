@@ -80,7 +80,7 @@ import UpdateIgnoreList from '#/network/game/server/model/UpdateIgnoreList.js';
 import UpdateRebootTimer from '#/network/game/server/model/UpdateRebootTimer.js';
 import ClientSocket from '#/server/ClientSocket.js';
 import NullClientSocket from '#/server/NullClientSocket.js';
-import { simSeed, simSeedAnchor, simReseed, getSimRandDraws, simRandState, simMathRandom, simActionFlush, simNpcHash } from '#/simseed.js';
+import { simSeed, simSeedAnchor, simReseed, getSimRandDraws, simRandState, simMathRandom, simActionFlush, simNpcHash, simNpcHashSoa } from '#/simseed.js';
 import JavaRandom from '#/util/JavaRandom.js';
 import { FriendsServerOpcodes } from '#/server/friend/FriendServer.js';
 import { FriendThreadMessage } from '#/server/friend/FriendThread.js';
@@ -227,6 +227,7 @@ class World {
     private static readonly FAST_STUCK_DIR_MASK = 0xf00;
     private static readonly FAST_LAST_STEP_EQ_POS = 1 << 25;
     private static readonly FAST_ZONE_DIRTY = 1 << 26;
+    private static readonly FAST_NPC_DIRTY = 1 << 28;
     private static readonly FAST_CLEANUP_PENDING = 1 << 31;
     private static readonly SOA_FACE_LUT = new Int8Array([5, 6, 7, 3, -1, 4, 0, 1, 2]);
 
@@ -239,6 +240,10 @@ class World {
     // Direct cached CollisionEngine 8x8 zone Uint32Array for each promoted NPC's current zone.
     // Eliminates the 2-level 26 MB CollisionEngine.pages[hi][lo] lookup on ~92% of steps.
     private readonly soaZone: (Uint32Array | undefined)[] = new Array(World.NPCS);
+    // Lazy Npc-object sync metadata for promoted NPCs that stepped in SoA without touching Npc heap objects.
+    private readonly soaMoveTick: Int32Array = new Int32Array(World.NPCS);
+    private readonly soaMoveDir: Uint8Array = new Uint8Array(World.NPCS);
+    private afterCleanup: boolean = false;
     private soaZoneLayoutVersion: number = -1;
     private soaDirtyVersion: number = -1;
     // Ascending nid boundary of completed NPC turns on World.currentTick (-1 before processNpcs, World.NPCS after).
@@ -253,6 +258,7 @@ class World {
         if (nid === -1 || this.npcInfoStamp[nid] === stamp) {
             return;
         }
+        this.syncNpcFromSoa(npc);
         this.npcInfoStamp[nid] = stamp;
         if (trackNear) {
             this.currNearNpcs.push(npc);
@@ -364,6 +370,9 @@ class World {
                 this.demoteNpcFast(npc);
             }
         } else if (this.soa[o] !== 0) {
+            if ((this.soa[o] & World.FAST_NPC_DIRTY) !== 0) {
+                this.syncNpcFromSoa(npc);
+            }
             this.soa[o] |= World.FAST_CLEANUP_PENDING;
         }
         const cur = this.npcCleanupFlags[nid];
@@ -461,7 +470,66 @@ class World {
         this.soaCold[o + 5] = npc.timerClock;
         this.soaCold[o + 6] = npc.timerInterval;
         this.soaCold[o + 7] = stuckFire;
-        this.soaZone[nid] = undefined;
+        const zIdx = ((npc.x >> 3) & 0x7ff) | (((npc.z >> 3) & 0x7ff) << 11) | ((npc.level & 3) << 22);
+        this.soaZone[nid] = collisionFlags.getZoneByIndex(zIdx);
+    }
+
+    syncNpcFromSoa(npc: Npc): void {
+        const nid = npc.nid;
+        if (nid < 0 || nid >= World.NPCS) {
+            return;
+        }
+        const o = nid << 3;
+        const meta = this.soa[o];
+        if ((meta & (World.FAST_NPC_DIRTY | World.FAST_LAST_STEP_EQ_POS)) === 0) {
+            return;
+        }
+        const pos = this.soa[o + 1];
+        const nx = (pos >> 14) & 0x3fff;
+        const nz = pos & 0x3fff;
+        if ((meta & World.FAST_NPC_DIRTY) === 0) {
+            this.soa[o] = meta & ~World.FAST_LAST_STEP_EQ_POS;
+            npc.lastStepX = nx;
+            npc.lastStepZ = nz;
+            return;
+        }
+        this.soa[o] = meta & ~(World.FAST_NPC_DIRTY | World.FAST_LAST_STEP_EQ_POS);
+        const dirIdx = this.soaMoveDir[nid];
+        const stepX = (dirIdx % 3) - 1;
+        const stepZ = ((dirIdx / 3) | 0) - 1;
+        const w = (meta & World.FAST_2X2) !== 0 ? 2 : 1;
+        const moveTick = this.soaMoveTick[nid];
+        npc.x = nx;
+        npc.z = nz;
+        npc.faceAngleX = ((nx + stepX) << 1) + w;
+        npc.faceAngleZ = ((nz + stepZ) << 1) + w;
+        npc.lastMovement = moveTick + 1;
+        if ((meta & World.FAST_WANDER) === 0) {
+            npc.stuckCounter = 0;
+        }
+        if ((meta & World.FAST_LAST_STEP_EQ_POS) !== 0) {
+            npc.lastStepX = nx;
+            npc.lastStepZ = nz;
+        } else {
+            npc.lastStepX = nx - stepX;
+            npc.lastStepZ = nz - stepZ;
+        }
+        if (moveTick === this.currentTick && !this.afterCleanup) {
+            npc.walkDir = World.SOA_FACE_LUT[dirIdx];
+            npc.stepsTaken = 1;
+            npc.lastTickX = nx - stepX;
+            npc.lastTickZ = nz - stepZ;
+            if (this.npcCleanupFlags[nid] === 0) {
+                this.npcCleanupFlags[nid] = 1;
+                this.soa[o] |= World.FAST_CLEANUP_PENDING;
+                this.dirtyCleanupNpcsA.push(npc);
+            }
+        } else {
+            npc.walkDir = -1;
+            npc.stepsTaken = 0;
+            npc.lastTickX = nx;
+            npc.lastTickZ = nz;
+        }
     }
 
     demoteNpcFast(npc: Npc): void {
@@ -473,6 +541,9 @@ class World {
         const meta = this.soa[o];
         if (meta === 0) {
             return;
+        }
+        if ((meta & World.FAST_NPC_DIRTY) !== 0) {
+            this.syncNpcFromSoa(npc);
         }
         this.soa[o] = 0;
         this.soaZone[nid] = undefined;
@@ -553,6 +624,7 @@ class World {
         this.npcInfoStamp.fill(0);
         this.soa.fill(0);
         this.soaZone.fill(undefined);
+        this.afterCleanup = false;
         this.npcProcessCursor = -1;
     }
 
@@ -830,26 +902,87 @@ class World {
     // draws of the previous tick. Two same-seed runs compared line by line show the first tick where the worlds part.
     private simTraceDraws = 0;
     private simTraceLines: string[] = [];
+    private simTraceFd: number | undefined;
+    private simTracePath: string = '';
+    private simTraceExitHooked: boolean = false;
+    flushSimTrace(): void {
+        const file = process.env.SIM_TRACE_FILE;
+        if (!file || this.simTraceLines.length === 0) {
+            return;
+        }
+        if (this.simTracePath !== file) {
+            if (this.simTraceFd !== undefined) {
+                try { fs.closeSync(this.simTraceFd); } catch { /* ignore */ }
+                this.simTraceFd = undefined;
+            }
+            this.simTracePath = file;
+        }
+        if (this.simTraceFd === undefined) {
+            this.simTraceFd = fs.openSync(file, 'a');
+            if (!this.simTraceExitHooked) {
+                this.simTraceExitHooked = true;
+                process.once('exit', () => {
+                    try {
+                        this.flushSimTrace();
+                    } finally {
+                        if (this.simTraceFd !== undefined) {
+                            try { fs.closeSync(this.simTraceFd); } catch { /* ignore */ }
+                            this.simTraceFd = undefined;
+                        }
+                    }
+                });
+            }
+        }
+        fs.appendFileSync(this.simTraceFd, this.simTraceLines.join('\n') + '\n');
+        this.simTraceLines.length = 0;
+    }
     private simTrace(): void {
         let ph = 0, np = 0;
-        for (const p of this.players) {
-            if (!p) continue;
-            np++;
-            ph = (Math.imul(ph ^ ((p.x << 16) | (p.z << 2) | p.level), 0x9e3779b1) + p.slot) >>> 0;
+        if (typeof this.getTotalPlayers === 'function' && this.playerLoop) {
+            const totalPlayers = this.getTotalPlayers();
+            if (totalPlayers === 1) {
+                for (const p of this.playerLoop.all()) {
+                    np = 1;
+                    ph = (Math.imul(((p.x << 16) | (p.z << 2) | p.level), 0x9e3779b1) + p.slot) >>> 0;
+                }
+            } else if (totalPlayers > 1) {
+                for (const p of this.players) {
+                    if (!p) continue;
+                    np++;
+                    ph = (Math.imul(ph ^ ((p.x << 16) | (p.z << 2) | p.level), 0x9e3779b1) + p.slot) >>> 0;
+                }
+            }
+        } else {
+            for (const p of this.players) {
+                if (!p) continue;
+                np++;
+                ph = (Math.imul(ph ^ ((p.x << 16) | (p.z << 2) | p.level), 0x9e3779b1) + p.slot) >>> 0;
+            }
         }
         const active = this.npcs.prepareActiveCache();
-        const nn = active.length, nh = simNpcHash(active);
+        const nn = active.length;
+        const nh = typeof this.npcs.getActiveIds === 'function' && this.soa
+            ? simNpcHashSoa(active, this.npcs.getActiveIds(), this.soa)
+            : simNpcHash(active);
         const curDraws = getSimRandDraws();
         // The cumulative counter is a Uint32. A tick can cross its wrap point.
         const draws = (curDraws - this.simTraceDraws) >>> 0;
         this.simTraceDraws = curDraws;
         this.simTraceLines.push(`n=${this.currentTick - this.simAnchorTick} t=${this.currentTick} ph=${ph.toString(16)} nh=${nh.toString(16)} np=${np} nn=${nn} r=${draws} io=${this.loginRequests.size}/${this.logoutRequests.size} late=${this.simLate}`);
-        if (this.simTraceLines.length >= 50 || !np) { fs.appendFileSync(process.env.SIM_TRACE_FILE!, this.simTraceLines.join('\n') + '\n'); this.simTraceLines = []; }
+        if (this.simTraceLines.length >= 200 || !np) {
+            if (typeof this.flushSimTrace === 'function') {
+                this.flushSimTrace();
+            } else if (process.env.SIM_TRACE_FILE) {
+                fs.appendFileSync(process.env.SIM_TRACE_FILE, this.simTraceLines.join('\n') + '\n');
+                this.simTraceLines.length = 0;
+            }
+        }
     }
 
     cycle(): void {
         try {
             const start: number = Date.now();
+            this.afterCleanup = false;
             this.npcProcessCursor = -1;
             if (SIM_LOCKSTEP && process.env.SIM_TRACE_FILE) this.simTrace();
             simActionFlush();
@@ -1161,6 +1294,7 @@ class World {
                     if (obsCounts[nid] <= 0) continue;
                     const npc = this.npcs.get(nid);
                     if (npc && npc.isActive && npc.huntMode !== -1) {
+                        this.syncNpcFromSoa(npc);
                         const hunt = HuntType.get(npc.huntMode);
                         if (hunt && hunt.type === HuntModeType.PLAYER) {
                             const o = nid << 3;
@@ -1271,6 +1405,7 @@ class World {
     // - modes
     private processNpcs(): void {
         const start: number = Date.now();
+        this.afterCleanup = false;
         // Cells of SIM_NPC_NEAR tiles: an npc in the cell of a player or in a cell next to it takes its turn.
         let near: Set<number> | null = null;
         if (SIM_NPC_NEAR > 0) {
@@ -1463,7 +1598,7 @@ class World {
                         simRandState[0] = randA >>> 0;
                         simRandState[1] = randDraws >>> 0;
                     }
-                    this.handleSoaStuckDue(cache[i], nid, o, meta, currentTick);
+                    this.handleSoaStuckDue(cache[i], nid, o, soa[o], currentTick);
                     if (collisionFlags.layoutVersion !== this.soaZoneLayoutVersion) {
                         soaZone.fill(undefined);
                         this.soaZoneLayoutVersion = collisionFlags.layoutVersion;
@@ -1618,10 +1753,11 @@ class World {
             const nx = x + stepX;
             const nz = z + stepZ;
             const crossed = !interior && ((x >> 3) !== (nx >> 3) || (z >> 3) !== (nz >> 3));
-            let nextMeta = (meta & ~(World.FAST_STUCK_DIR_MASK | World.FAST_LAST_STEP_EQ_POS)) | World.FAST_CLEANUP_PENDING;
+            let nextMeta = (meta & ~(World.FAST_STUCK_DIR_MASK | World.FAST_LAST_STEP_EQ_POS)) | World.FAST_NPC_DIRTY;
             if (crossed) {
                 nextMeta &= ~World.FAST_ZONE_DIRTY;
-                soaZone[nid] = undefined;
+                const newZIdx = ((nx >> 3) & 0x7ff) | (((nz >> 3) & 0x7ff) << 11) | (level << 22);
+                soaZone[nid] = collisionFlags.getZoneByIndex(newZIdx);
             }
             soa[o] = nextMeta;
             soa[o + 1] = (nz & 0x3fff) | ((nx & 0x3fff) << 14) | (level << 28);
@@ -1629,28 +1765,16 @@ class World {
                 soa[o + 2] = -1;
             }
             const currentTick = this.currentTick;
-            const npc = cache[i];
             if ((meta & World.FAST_WANDER) !== 0) {
                 this.soaCold[o + 7] = currentTick + 501;
-            } else {
-                npc.stuckCounter = 0;
             }
-            npc.x = nx;
-            npc.z = nz;
-            npc.lastStepX = x;
-            npc.lastStepZ = z;
+            this.soaMoveTick[nid] = currentTick;
+            this.soaMoveDir[nid] = (stepX + 1) + (stepZ + 1) * 3;
             if (crossed) {
+                const npc = cache[i];
                 this.gameMap.getZone(x, z, level).leave(npc);
                 this.gameMap.getZone(nx, nz, level).enter(npc);
             }
-            const w = is2x2 ? 2 : 1;
-            npc.faceAngleX = ((nx + stepX) << 1) + w;
-            npc.faceAngleZ = ((nz + stepZ) << 1) + w;
-            npc.stepsTaken++;
-            npc.walkDir = World.SOA_FACE_LUT[(stepX + 1) + (stepZ + 1) * 3];
-            npc.lastMovement = currentTick + 1;
-            this.npcCleanupFlags[nid] = 1;
-            this.dirtyCleanupNpcsA.push(npc);
         } else if (interior && (collisionFlags.zoneEpochs[epSlot] | 0) === epBefore) {
             soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | (dirCode << 8) | World.FAST_LAST_STEP_EQ_POS;
             soa[o + 3] = epBefore;
@@ -1692,6 +1816,9 @@ class World {
 
         for (const player of this.playerLoop.all()) {
             try {
+                if (player.target instanceof Npc) {
+                    this.syncNpcFromSoa(player.target);
+                }
                 if (player.delayed && this.currentTick >= player.delayedUntil) player.delayed = false;
 
                 // - resume suspended script
@@ -2448,6 +2575,7 @@ class World {
         }
 
         rsbuf.cleanup();
+        this.afterCleanup = true;
 
         this.cycleStats[WorldStat.CLEANUP] = Date.now() - start;
     }
@@ -3152,7 +3280,11 @@ class World {
     }
 
     getNpc(nid: number): Npc | undefined {
-        return this.npcs.get(nid);
+        const npc = this.npcs.get(nid);
+        if (npc !== undefined) {
+            this.syncNpcFromSoa(npc);
+        }
+        return npc;
     }
 
     getNpcByUid(uid: number): Npc | null {

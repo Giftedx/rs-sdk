@@ -79,3 +79,28 @@ export function simNpcHash(active: readonly { x: number; z: number; level: numbe
     }
     return hash;
 }
+
+// SoA-direct trace hash: reads packed pos ((z & 0x3fff) | ((x & 0x3fff) << 14) | ((level & 3) << 28))
+// from World.soa for promoted NPCs without touching Npc heap objects; bit-identical to simNpcHash.
+export function simNpcHashSoa(
+    active: readonly { x: number; z: number; level: number; nid: number }[],
+    activeIds: Int32Array,
+    soa: Int32Array
+): number {
+    let hash = 0;
+    const len = active.length;
+    for (let i = 0; i < len; i++) {
+        const nid = activeIds[i]!;
+        const o = nid << 3;
+        let tile: number;
+        if (soa[o] !== 0) {
+            const pos = soa[o + 1]!;
+            tile = ((pos << 2) & 0x3fffffff) | (pos >>> 28);
+        } else {
+            const n = active[i]!;
+            tile = (n.x << 16) | (n.z << 2) | n.level;
+        }
+        hash = (Math.imul(hash ^ tile, 0x85ebca6b) + nid) >>> 0;
+    }
+    return hash;
+}
