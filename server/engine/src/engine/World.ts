@@ -642,6 +642,7 @@ class World {
 
     // zones
     readonly zonesTracking: Set<Zone> = new Set();
+    private readonly pendingAnimationZones = new Set<Zone>();
     readonly locObjTracker: LinkList<LocObjEvent> = new LinkList();
     readonly queue: LinkList<WorldQueue> = new LinkList();
     readonly npcEventQueue: LinkList<NpcEventRequest> = new LinkList();
@@ -2356,6 +2357,15 @@ class World {
             for (const zone of this.zonesTracking) {
                 zone.computeShared();
             }
+            // NPC scripts run before player movement and logins. Preserve event order in the zone,
+            // then check for arrivals before encoding. The world feed also consumes distant events.
+            for (const zone of this.pendingAnimationZones) {
+                if (this.zonesTracking.has(zone)) continue;
+                this.trackZone(zone);
+                // BuildArea includes up to three 8-tile zones either side of the player's zone.
+                if (this.hasPlayerNear(zone.level, zone.x << 3, zone.z << 3, 32)) zone.computeShared();
+            }
+            this.pendingAnimationZones.clear();
         } catch (err) {
             if (err instanceof Error) {
                 printError(`Error during processZones: ${err.message}`);
@@ -2561,6 +2571,8 @@ class World {
         // - reset zones
         this.zonesTracking.forEach(zone => zone.reset());
         this.zonesTracking.clear();
+        this.pendingAnimationZones.forEach(zone => zone.reset());
+        this.pendingAnimationZones.clear();
 
         // - reset players
         for (const player of this.playerLoop.all()) {
@@ -3054,21 +3066,17 @@ class World {
     }
 
     animMap(level: number, x: number, z: number, spotanim: number, height: number, delay: number): void {
-        if (!this.hasPlayerNear(level, x, z, 56)) {
-            return;
-        }
         const zone: Zone = this.gameMap.getZone(x, z, level);
         zone.animMap(x, z, spotanim, height, delay);
-        this.trackZone(zone);
+        if (this.hasPlayerNear(level, x, z, 56)) this.trackZone(zone);
+        else this.pendingAnimationZones.add(zone);
     }
 
     mapProjAnim(level: number, x: number, z: number, dstX: number, dstZ: number, target: number, spotanim: number, srcHeight: number, dstHeight: number, startDelay: number, endDelay: number, peak: number, arc: number): void {
-        if (!this.hasPlayerNear(level, x, z, 64) && !this.hasPlayerNear(level, dstX, dstZ, 64)) {
-            return;
-        }
         const zone: Zone = this.gameMap.getZone(x, z, level);
         zone.mapProjAnim(x, z, dstX, dstZ, target, spotanim, srcHeight, dstHeight, startDelay, endDelay, peak, arc);
-        this.trackZone(zone);
+        if (this.hasPlayerNear(level, x, z, 64) || this.hasPlayerNear(level, dstX, dstZ, 64)) this.trackZone(zone);
+        else this.pendingAnimationZones.add(zone);
     }
 
     // ----

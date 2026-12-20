@@ -557,6 +557,7 @@ test('World SoA promotes 3x3 and 4x4 NPCs with exact faceAngle, moveSquare occup
     const w = World as unknown as {
         processNpcs(): void;
         processCleanup(): void;
+        processZones(): void;
         npcProcessCursor: number;
         zonesTracking: Set<unknown>;
     };
@@ -635,9 +636,14 @@ test('World SoA promotes 3x3 and 4x4 NPCs with exact faceAngle, moveSquare occup
             w.processCleanup();
         }
 
-        // animMap & mapProjAnim proximity skip: when no player is near (3528, 3528, 0), zone must NOT become tracked.
+        // A distant animation defers tracking until the zone phase and needs no shared bytes without an arrival.
         const zone = World.gameMap.getZone(sx, sz, 0);
         w.zonesTracking.delete(zone);
+        const output = zone as unknown as { shared: Uint8Array | null };
+        World.animMap(0, sx, sz, 101, 0, 0);
+        w.processZones();
+        expect(output.shared).toBeNull();
+        w.processCleanup();
         World.animMap(0, sx, sz, 100, 0, 0);
         World.mapProjAnim(0, sx, sz, sx + 2, sz, 0, 100, 30, 30, 0, 20, 10, 0);
         expect(w.zonesTracking.has(zone)).toBe(false);
@@ -653,11 +659,24 @@ test('World SoA promotes 3x3 and 4x4 NPCs with exact faceAngle, moveSquare occup
         World.players[p.slot] = p;
         World.playerLoop.add(2n, p);
         try {
+            // The player arrived after the NPC phase. Both earlier events must reach this tick's zone output.
+            w.processZones();
+            expect(w.zonesTracking.has(zone)).toBe(true);
+            const arrival = output.shared?.slice();
+            expect(arrival?.length ?? 0).toBeGreaterThan(0);
+            w.processCleanup();
+            expect(output.shared).toBeNull();
             World.animMap(0, sx, sz, 100, 0, 0);
             expect(w.zonesTracking.has(zone)).toBe(true);
             w.zonesTracking.delete(zone);
             World.mapProjAnim(0, sx, sz, sx + 2, sz, 0, 100, 30, 30, 0, 20, 10, 0);
             expect(w.zonesTracking.has(zone)).toBe(true);
+            w.processZones();
+            expect(output.shared).toEqual(arrival);
+            w.processCleanup();
+            w.processZones();
+            expect(output.shared).toBeNull();
+            expect(w.zonesTracking.has(zone)).toBe(false);
         } finally {
             p.unlink();
             if (prevSlot === undefined) delete World.players[p.slot];
