@@ -5,6 +5,25 @@ import { canTravel } from '../src/engine/routefinder/StepValidator';
 import { CollisionFlag, CollisionType } from '../src/engine/routefinder/flags';
 import * as rsbuf from '../src/network/rsbuf/index';
 
+test('large NPC steps restore shared occupancy after a player leaves an overlapping tile', () => {
+    const x = 3534, z = 3534;
+    for (const size of [3, 4]) {
+        for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+            const engine = new CollisionEngine();
+            engine.changeNpc(x, z, 0, size, true);
+            // PathingEntity clears NPC_OCC when a player leaves a tile inside this footprint.
+            engine.changeNpc(x + 1, z + 1, 0, 1, false);
+            engine.moveSquare(x, z, 0, x + dx, z + dz, 0, size, CollisionFlag.NPC_OCC);
+            for (let i = -1; i <= size; i++) {
+                for (let j = -1; j <= size; j++) {
+                    const inside = i >= dx && i < dx + size && j >= dz && j < dz + size;
+                    expect(engine.get(x + i, z + j, 0) & CollisionFlag.NPC_OCC).toBe(inside ? CollisionFlag.NPC_OCC : 0);
+                }
+            }
+        }
+    }
+});
+
 function refStep1x1NormalAndOcc(
     flags: CollisionEngine,
     y: number,
