@@ -76,7 +76,7 @@ import UpdateIgnoreList from '#/network/game/server/model/UpdateIgnoreList.js';
 import UpdateRebootTimer from '#/network/game/server/model/UpdateRebootTimer.js';
 import ClientSocket from '#/server/ClientSocket.js';
 import NullClientSocket from '#/server/NullClientSocket.js';
-import { simSeed, simSeedAnchor, simReseed, simRandDraws, simActionFlush } from '#/simseed.js';
+import { simSeed, simSeedAnchor, simReseed, simRandDraws, simActionFlush, simNpcHash } from '#/simseed.js';
 import JavaRandom from '#/util/JavaRandom.js';
 import { FriendsServerOpcodes } from '#/server/friend/FriendServer.js';
 import { FriendThreadMessage } from '#/server/friend/FriendThread.js';
@@ -464,16 +464,14 @@ class World {
     private simTraceDraws = 0;
     private simTraceLines: string[] = [];
     private simTrace(): void {
-        let ph = 0, nh = 0, np = 0, nn = 0;
+        let ph = 0, np = 0;
         for (const p of this.players) {
             if (!p) continue;
             np++;
             ph = (Math.imul(ph ^ ((p.x << 16) | (p.z << 2) | p.level), 0x9e3779b1) + p.slot) >>> 0;
         }
-        this.npcs.forEachActive(n => {
-            nn++;
-            nh = (Math.imul(nh ^ ((n.x << 16) | (n.z << 2) | n.level), 0x85ebca6b) + n.nid) >>> 0;
-        });
+        const active = this.npcs.prepareActiveCache();
+        const nn = active.length, nh = simNpcHash(active);
         const draws = simRandDraws - this.simTraceDraws;
         this.simTraceDraws = simRandDraws;
         this.simTraceLines.push(`n=${this.currentTick - this.simAnchorTick} t=${this.currentTick} ph=${ph.toString(16)} nh=${nh.toString(16)} np=${np} nn=${nn} r=${draws} io=${this.loginRequests.size}/${this.logoutRequests.size} late=${this.simLate}`);
