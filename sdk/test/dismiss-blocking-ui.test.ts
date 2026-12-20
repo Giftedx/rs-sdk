@@ -46,6 +46,36 @@ function mount(states: BotWorldState[]): { bot: BotActions; calls: number[] } {
     return { bot: new BotActions(sdk), calls };
 }
 
+describe('openBank()', () => {
+    for (const during of ['continue', 'walk', 'booth'] as const) {
+        test(`bank opens during ${during} with only the necessary interactions`, async () => {
+            const sdk = new BotSDK({ botUsername: 'test' });
+            const bot = new BotActions(sdk);
+            let bankOpen = false;
+            const calls: string[] = [];
+            const booth = { name: 'Bank booth', x: 2655, z: 3284, id: 1, distance: during === 'walk' ? 3 : 1,
+                optionsWithIndex: [{ text: 'Bank', opIndex: 2 }] };
+            Object.assign(sdk, {
+                getState: () => ({
+                    dialog: { isOpen: calls.length === 0 && during !== 'walk', options: [makeOption(1, 'Continue')] },
+                    interface: { isOpen: bankOpen }, bank: { isOpen: bankOpen }, gameMessages: [],
+                }),
+                findNearbyNpc: () => undefined,
+                getNearbyLocs: () => [booth],
+                sendClickDialog: async () => { calls.push('continue'); bankOpen = during === 'continue'; },
+                waitForStateChange: async () => sdk.getState(),
+                waitForCondition: async () => sdk.getState(),
+                sendInteractLoc: async () => { calls.push('booth'); bankOpen = true; },
+            });
+            Object.assign(bot, {
+                walkTo: async () => { calls.push('walk'); bankOpen = true; return { success: true }; },
+            });
+            expect((await bot.openBank()).success).toBe(true);
+            expect(calls).toEqual(during === 'booth' ? ['continue', 'booth'] : [during]);
+        });
+    }
+});
+
 describe('dismissBlockingUI()', () => {
     test('clicks the server-assigned index, not array position 0', async () => {
         const { bot, calls } = mount([

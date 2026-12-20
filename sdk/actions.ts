@@ -1801,6 +1801,12 @@ export class BotActions {
 
         await this.dismissBlockingUI();
 
+        // A pending banker interaction can finish when the last dialog clears.
+        // Clicking the booth again closes that bank before the next withdrawal.
+        if (this.sdk.getState()?.bank?.isOpen) {
+            return { success: true, message: 'Bank already open' };
+        }
+
         const banker = this.sdk.findNearbyNpc(/banker/i);
         // Filter bank booths/chests to only those with usable options (excludes "Closed bank booth" etc.)
         const bankBooth = this.findUsableBankBooth();
@@ -1816,6 +1822,9 @@ export class BotActions {
             const walkResult = await this.walkTo(target.x, target.z, 2);
             if (!walkResult.success) {
                 return { success: false, message: `Cannot reach bank: ${walkResult.message}`, reason: 'cant_reach' };
+            }
+            if (this.sdk.getState()?.bank?.isOpen) {
+                return { success: true, message: 'Bank already open' };
             }
         }
 
