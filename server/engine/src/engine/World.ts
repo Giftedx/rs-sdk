@@ -1378,8 +1378,29 @@ class World {
             return;
         }
 
+        let pCount = 0;
+        let p0y = 0, p0zxMin = 0, p0zxMax = 0, p0zzMin = 0, p0zzMax = 0;
+        let p1y = 0, p1zxMin = 0, p1zxMax = 0, p1zzMin = 0, p1zzMax = 0;
+        let p2y = 0, p2zxMin = 0, p2zxMax = 0, p2zzMin = 0, p2zzMax = 0;
+        let p3y = 0, p3zxMin = 0, p3zxMax = 0, p3zzMin = 0, p3zzMax = 0;
+
         // TODO: benchmark this?
         for (const player of this.playerLoop.all()) {
+            const zxMin = Math.max(player.x - 15, 0) >> 3;
+            const zxMax = Math.min(player.x + 15, 0xffff) >> 3;
+            const zzMin = Math.max(player.z - 15, 0) >> 3;
+            const zzMax = Math.min(player.z + 15, 0xffff) >> 3;
+            if (pCount === 0) {
+                p0y = player.level; p0zxMin = zxMin; p0zxMax = zxMax; p0zzMin = zzMin; p0zzMax = zzMax;
+            } else if (pCount === 1) {
+                p1y = player.level; p1zxMin = zxMin; p1zxMax = zxMax; p1zzMin = zzMin; p1zzMax = zzMax;
+            } else if (pCount === 2) {
+                p2y = player.level; p2zxMin = zxMin; p2zxMax = zxMax; p2zzMin = zzMin; p2zzMax = zzMax;
+            } else if (pCount === 3) {
+                p3y = player.level; p3zxMin = zxMin; p3zxMax = zxMax; p3zzMin = zzMin; p3zzMax = zzMax;
+            }
+            pCount++;
+
             // facing (reorientEntity/reorient) runs in the player's turn (processPlayers), not here.
             player.buildArea.rebuildNormal(); // set origin before compute player is why this is above.
 
@@ -1433,22 +1454,52 @@ class World {
         }
 
         const npcInfoCache = this.npcs.prepareActiveCache();
+        const observed = rsbuf.NPC_OBSERVERS;
         for (let i = 0; i < npcInfoCache.length; i++) {
             const npc = npcInfoCache[i];
-            const packed = ((npc.z & 0x3fff) | ((npc.x & 0x3fff) << 14) | ((npc.level & 0x3) << 28)) >>> 0;
+            const zx = npc.x >> 3;
+            const zz = npc.z >> 3;
+            const level = npc.level;
+            if (npc.masks === 0 && observed[npc.nid] === 0) {
+                let near = false;
+                if (pCount === 1) {
+                    near = level === p0y && zx >= p0zxMin && zx <= p0zxMax && zz >= p0zzMin && zz <= p0zzMax;
+                } else if (pCount <= 4) {
+                    near =
+                        (level === p0y && zx >= p0zxMin && zx <= p0zxMax && zz >= p0zzMin && zz <= p0zzMax) ||
+                        (pCount > 1 && level === p1y && zx >= p1zxMin && zx <= p1zxMax && zz >= p1zzMin && zz <= p1zzMax) ||
+                        (pCount > 2 && level === p2y && zx >= p2zxMin && zx <= p2zxMax && zz >= p2zzMin && zz <= p2zzMax) ||
+                        (pCount > 3 && level === p3y && zx >= p3zxMin && zx <= p3zxMax && zz >= p3zzMin && zz <= p3zzMax);
+                } else {
+                    near = this.gameMap.getZoneGrid(level).isFlagged(zx, zz, 2);
+                }
+                if (!near) {
+                    if (zx !== npc._syncZx || zz !== npc._syncZz || level !== npc._syncZLevel) {
+                        rsbuf.moveNpcZone(npc.nid, npc.x, level, npc.z);
+                        npc._syncZx = zx;
+                        npc._syncZz = zz;
+                        npc._syncZLevel = level;
+                        npc._syncX = -1;
+                    }
+                    continue;
+                }
+            }
+
             if (
+                npc.walkDir === -1 &&
                 npc.masks === 0 &&
+                npc.x === npc._syncX &&
+                npc.z === npc._syncZ &&
+                level === npc._syncLevel &&
                 !npc.tele &&
                 !npc.jump &&
                 npc.runDir === -1 &&
-                npc.walkDir === -1 &&
                 npc.hitmarkDamage === -1 &&
                 npc.hitmark2Damage === -1 &&
                 npc.animId === -1 &&
                 npc.spotanimId === -1 &&
                 npc.faceSquareX === -1 &&
                 npc.sayMessage === null &&
-                packed === npc._syncPacked &&
                 npc.type === npc._syncType &&
                 npc.isActive === npc._syncActive &&
                 npc.faceEntity === npc._syncFaceEntity &&
@@ -1457,16 +1508,22 @@ class World {
             ) {
                 continue;
             }
-            npc._syncPacked = packed;
+            npc._syncX = npc.x;
+            npc._syncZ = npc.z;
+            npc._syncLevel = level;
+            npc._syncZx = zx;
+            npc._syncZz = zz;
+            npc._syncZLevel = level;
             npc._syncType = npc.type;
             npc._syncActive = npc.isActive;
             npc._syncFaceEntity = npc.faceEntity;
             npc._syncAngleX = npc.faceAngleX;
             npc._syncAngleZ = npc.faceAngleZ;
+
             // facing (reorientEntity/reorient) runs in Npc.turn(), not here.
             rsbuf.computeNpc(
                 npc.x,
-                npc.level,
+                level,
                 npc.z,
                 npc.nid,
                 npc.type,
@@ -1581,16 +1638,16 @@ class World {
         for (let i = 0; i < npcCleanupCache.length; i++) {
             const npc = npcCleanupCache[i];
             if (
+                npc.walkDir !== -1 ||
+                npc.lastTickX !== npc.x ||
+                npc.lastTickZ !== npc.z ||
                 npc.masks !== 0 ||
                 npc.tele ||
                 npc.jump ||
-                npc.walkDir !== -1 ||
                 npc.runDir !== -1 ||
                 npc.stepsTaken !== 0 ||
                 npc.interacted ||
                 npc.apRangeCalled ||
-                npc.lastTickX !== npc.x ||
-                npc.lastTickZ !== npc.z ||
                 npc.lastLevel !== npc.level ||
                 npc.target !== null ||
                 npc.faceEntity !== -1 ||

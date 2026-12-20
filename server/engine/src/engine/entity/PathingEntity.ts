@@ -15,9 +15,10 @@ import Npc from '#/engine/entity/Npc.js';
 import { NpcMode } from '#/engine/entity/NpcMode.js';
 import Obj from '#/engine/entity/Obj.js';
 import Player from '#/engine/entity/Player.js';
-import { canTravel, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, ensureSquareCollision, findPath, findPathToEntity, findPathToLoc, isApproached, isZoneAllocated, moveSquareCollision, reachedEntity, reachedLoc, reachedObj, findNaivePath } from '#/engine/GameMap.js';
+import { canTravel, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, ensureSquareCollision, findPath, findPathToEntity, findPathToLoc, isApproached, isZoneAllocated, moveSquareCollision, reachedEntity, reachedLoc, reachedObj, findNaivePath, step1x1NormalAndOcc } from '#/engine/GameMap.js';
 import ServerTriggerType from '#/engine/script/ServerTriggerType.js';
 import World from '#/engine/World.js';
+import Environment from '#/util/Environment.js';
 import NpcType from '#/cache/config/NpcType.js';
 
 type TargetSubject = {
@@ -245,12 +246,44 @@ export default abstract class PathingEntity extends Entity {
         let stepX = 0;
         let stepZ = 0;
         // The skullball rolls through solid goals. Other NPCs still use tile collision.
-        if (this.moveStrategy === MoveStrategy.FLY ||
-            (this instanceof Npc && this.blockWalk === BlockWalk.NONE && NpcType.get(this.type).moverestrict === MoveRestrict.PASSTHRU)) {
+        if (this.moveStrategy === MoveStrategy.FLY || this.isPassthru()) {
             stepX = dx;
             stepZ = dz;
         } else if (dx !== 0 || dz !== 0) {
-            if (this.width === 1 && canTravel(this.level, srcX, srcZ, dx, dz, 1, extraFlag, collisionStrategy)) {
+            if (this.width === 1 && collisionStrategy === CollisionType.NORMAL && Environment.node.members && this.blockWalk !== BlockWalk.PLAYER) {
+                const occMask =
+                    this.blockWalk === BlockWalk.NPC
+                        ? CollisionFlag.NPC_OCC
+                        : this.blockWalk === BlockWalk.ALL
+                            ? CollisionFlag.NPC_OCC | CollisionFlag.BLOCK_NPC_AND_PLAYERS
+                            : 0;
+                const packed = step1x1NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask);
+                stepX = (packed & 3) - 1;
+                stepZ = (packed >> 2) - 1;
+                this.x = srcX + stepX;
+                this.z = srcZ + stepZ;
+                this.lastStepX = srcX;
+                this.lastStepZ = srcZ;
+                if (stepX !== 0 || stepZ !== 0) {
+                    if ((srcX >> 3) !== (this.x >> 3) || (srcZ >> 3) !== (this.z >> 3)) {
+                        World.gameMap.getZone(srcX, srcZ, this.level).leave(this);
+                        World.gameMap.getZone(this.x, this.z, this.level).enter(this);
+                    }
+                    if (wpX === this.x && wpZ === this.z) {
+                        this.waypointIndex--;
+                    }
+                    const focusX: number = this.x + stepX;
+                    const focusZ: number = this.z + stepZ;
+                    this.focus(CoordGrid.fine(focusX, this.width), CoordGrid.fine(focusZ, this.length), false);
+                    this.stepsTaken++;
+                    return CoordGrid.face(srcX, srcZ, this.x, this.z);
+                }
+                if (wpX === this.x && wpZ === this.z) {
+                    this.waypointIndex--;
+                }
+                return -1;
+            }
+            if (this.width === 1 && dx !== 0 && dz !== 0 && canTravel(this.level, srcX, srcZ, dx, dz, 1, extraFlag, collisionStrategy)) {
                 stepX = dx;
                 stepZ = dz;
             } else if (dx !== 0 && canTravel(this.level, srcX, srcZ, dx, 0, this.width, extraFlag, collisionStrategy)) {
@@ -609,6 +642,10 @@ export default abstract class PathingEntity extends Entity {
         this.apRangeCalled = false;
     }
 
+    protected isPassthru(): boolean {
+        return false;
+    }
+
     protected getCollisionStrategy(): CollisionType | null {
         if (this instanceof Npc) {
             const type: NpcType = NpcType.get(this.type);
@@ -644,6 +681,22 @@ export default abstract class PathingEntity extends Entity {
         this.interacted = false;
         this.apRangeCalled = false;
 
+        if (
+            this.masks === 0 &&
+            this.target === null &&
+            this.faceEntity === -1 &&
+            this.hitmarkSlot === 0 &&
+            this.animId === -1 &&
+            this.spotanimId === -1 &&
+            this.sayMessage === null &&
+            this.hitmarkDamage === -1 &&
+            this.hitmark2Damage === -1 &&
+            this.faceSquareX === -1 &&
+            this.exactStartX === -1
+        ) {
+            return;
+        }
+
         this.masks = 0;
         this.exactStartX = -1;
         this.exactStartZ = -1;
@@ -652,8 +705,6 @@ export default abstract class PathingEntity extends Entity {
         this.exactMoveStart = -1;
         this.exactMoveEnd = -1;
         this.exactMoveFacing = -1;
-        this.animId = -1;
-        this.animDelay = -1;
         this.animId = -1;
         this.animDelay = -1;
         this.sayMessage = null;

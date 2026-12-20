@@ -243,19 +243,29 @@ export class BuildArea {
 
     private filterPlayer(players: Array<Player | null>, playerId: number, pid: number, x: number, y: number, z: number): boolean {
         const other = players[playerId];
-        if (!other) {
+        if (!other || other.pid === -1 || other.pid === pid || this.players.contains(playerId)) {
             return false;
         }
-
-        return !(this.players.contains(playerId) || !CoordGrid.withinDistanceSw(other.coord, CoordGrid.from(x, y, z), this.viewDistance) || other.pid === -1 || other.pid === pid || other.coord.y() !== y);
+        const packed = other.coord.packed;
+        if (((packed >>> 28) & 0x3) !== y) {
+            return false;
+        }
+        const ox = (packed >>> 14) & 0x3fff;
+        const oz = packed & 0x3fff;
+        return Math.abs(ox - x) <= this.viewDistance && Math.abs(oz - z) <= this.viewDistance;
     }
 
     private filterNpc(npcs: Array<Npc | null>, npcId: number, x: number, y: number, z: number): boolean {
         const other = npcs[npcId];
-        if (!other) {
+        if (!other || other.nid === -1 || !other.active || this.npcs.contains(npcId)) {
             return false;
         }
-
-        return !(this.npcs.contains(npcId) || !CoordGrid.withinDistanceSw(other.coord, CoordGrid.from(x, y, z), BuildArea.PREFERRED_VIEW_DISTANCE) || other.nid === -1 || other.coord.y() !== y || !other.active);
+        const packed = other.coord.packed;
+        if (((packed >>> 28) & 0x3) !== y) {
+            return false;
+        }
+        const ox = (packed >>> 14) & 0x3fff;
+        const oz = packed & 0x3fff;
+        return Math.abs(ox - x) <= BuildArea.PREFERRED_VIEW_DISTANCE && Math.abs(oz - z) <= BuildArea.PREFERRED_VIEW_DISTANCE;
     }
 }

@@ -58,21 +58,31 @@ export class Npc {
 
 const OBSERVED_NPCS = new Set<number>();
 const EMPTY_NIDS: number[] = [];
+export const NPC_OBSERVERS = new Int32Array(16384);
 
 export function incNpcObservers(npc: Npc): void {
-    if (npc.observers++ === 0) {
+    const prev = npc.observers++;
+    NPC_OBSERVERS[npc.nid] = prev + 1;
+    if (prev === 0) {
         OBSERVED_NPCS.add(npc.nid);
     }
 }
 
 export function decNpcObservers(npc: Npc): void {
-    if (npc.observers > 0 && --npc.observers === 0) {
-        OBSERVED_NPCS.delete(npc.nid);
+    if (npc.observers > 0) {
+        const next = --npc.observers;
+        NPC_OBSERVERS[npc.nid] = next;
+        if (next === 0) {
+            OBSERVED_NPCS.delete(npc.nid);
+        }
     }
 }
 
 export function clearObservedNpc(nid: number): void {
     OBSERVED_NPCS.delete(nid);
+    if (nid >= 0 && nid < NPC_OBSERVERS.length) {
+        NPC_OBSERVERS[nid] = 0;
+    }
 }
 
 export function getObservedNpcIds(): number[] {

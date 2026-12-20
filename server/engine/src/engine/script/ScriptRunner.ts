@@ -62,6 +62,15 @@ export default class ScriptRunner {
         ...DebugOps
     };
 
+    // Dense flat array for O(1) indexed opcode dispatch in the hot interpreter loop.
+    private static readonly HANDLERS_TABLE: (CommandHandler | undefined)[] = (() => {
+        const table: (CommandHandler | undefined)[] = [];
+        for (const [key, handler] of Object.entries(ScriptRunner.HANDLERS)) {
+            table[Number(key)] = handler;
+        }
+        return table;
+    })();
+
     /**
      *
      * @param script
@@ -160,7 +169,7 @@ export default class ScriptRunner {
                 state.opcount++;
 
                 const opcode = opcodes[++state.pc];
-                const handler = ScriptRunner.HANDLERS[opcode];
+                const handler = ScriptRunner.HANDLERS_TABLE[opcode];
                 if (!handler) {
                     throw new Error(`Unhandled command ${ScriptOpcodeNameMap.get(opcode) ?? opcode}`);
                 }

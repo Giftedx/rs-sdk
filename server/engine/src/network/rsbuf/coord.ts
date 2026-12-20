@@ -1,5 +1,5 @@
 export class CoordGrid {
-    readonly packed: number;
+    packed: number;
 
     constructor(packed: number) {
         this.packed = packed >>> 0;
