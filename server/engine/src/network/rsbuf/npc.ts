@@ -58,6 +58,8 @@ export class Npc {
 
 const OBSERVED_NPCS = new Set<number>();
 const EMPTY_NIDS: number[] = [];
+let OBSERVED_CACHE: number[] = EMPTY_NIDS;
+let OBSERVED_DIRTY = false;
 export const NPC_OBSERVERS = new Int32Array(16384);
 
 export function incNpcObservers(npc: Npc): void {
@@ -65,6 +67,7 @@ export function incNpcObservers(npc: Npc): void {
     NPC_OBSERVERS[npc.nid] = prev + 1;
     if (prev === 0) {
         OBSERVED_NPCS.add(npc.nid);
+        OBSERVED_DIRTY = true;
     }
 }
 
@@ -74,12 +77,15 @@ export function decNpcObservers(npc: Npc): void {
         NPC_OBSERVERS[npc.nid] = next;
         if (next === 0) {
             OBSERVED_NPCS.delete(npc.nid);
+            OBSERVED_DIRTY = true;
         }
     }
 }
 
 export function clearObservedNpc(nid: number): void {
-    OBSERVED_NPCS.delete(nid);
+    if (OBSERVED_NPCS.delete(nid)) {
+        OBSERVED_DIRTY = true;
+    }
     if (nid >= 0 && nid < NPC_OBSERVERS.length) {
         NPC_OBSERVERS[nid] = 0;
     }
@@ -87,11 +93,17 @@ export function clearObservedNpc(nid: number): void {
 
 export function getObservedNpcIds(): number[] {
     if (OBSERVED_NPCS.size === 0) {
+        OBSERVED_CACHE = EMPTY_NIDS;
+        OBSERVED_DIRTY = false;
         return EMPTY_NIDS;
     }
-    const ids = Array.from(OBSERVED_NPCS);
-    if (ids.length > 1) {
-        ids.sort((a, b) => a - b);
+    if (OBSERVED_DIRTY) {
+        const ids = Array.from(OBSERVED_NPCS);
+        if (ids.length > 1) {
+            ids.sort((a, b) => a - b);
+        }
+        OBSERVED_CACHE = ids;
+        OBSERVED_DIRTY = false;
     }
-    return ids;
+    return OBSERVED_CACHE;
 }

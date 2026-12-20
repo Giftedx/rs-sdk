@@ -129,6 +129,8 @@ export class LiteClient {
     selfSlot = -1;
     dialogInputOpen = false;
     socialInputOpen = false;
+    private chatBackInputWaiters: Set<() => void> = new Set();
+    private chatBackInputNotifyScheduled = false;
     /** Set false so nothing filters chat; the SDK does its own filtering. */
     chatDisabled = 0;
     ignoreCount = 0;
@@ -967,6 +969,43 @@ export class LiteClient {
     }
     isChatBackInputOpen(): boolean {
         return this.dialogInputOpen;
+    }
+    notifyChatBackInputOpen(): void {
+        if (this.chatBackInputWaiters.size === 0 || this.chatBackInputNotifyScheduled) {
+            return;
+        }
+        this.chatBackInputNotifyScheduled = true;
+        const wake = () => {
+            this.chatBackInputNotifyScheduled = false;
+            if (this.chatBackInputWaiters.size === 0) return;
+            const pending = Array.from(this.chatBackInputWaiters);
+            this.chatBackInputWaiters.clear();
+            for (let i = 0; i < pending.length; i++) {
+                pending[i]!();
+            }
+        };
+        if (typeof setImmediate === 'function') {
+            setImmediate(wake);
+        } else {
+            setTimeout(wake, 0);
+        }
+    }
+    waitForChatBackInput(maxWaitMs: number): Promise<void> {
+        if (this.dialogInputOpen || maxWaitMs <= 0) {
+            return Promise.resolve();
+        }
+        return new Promise<void>(resolve => {
+            const onWake = () => {
+                clearTimeout(timer);
+                this.chatBackInputWaiters.delete(onWake);
+                resolve();
+            };
+            const timer = setTimeout(onWake, maxWaitMs);
+            if (typeof (timer as { unref?: () => void }).unref === 'function') {
+                (timer as { unref: () => void }).unref();
+            }
+            this.chatBackInputWaiters.add(onWake);
+        });
     }
     isWaitingForDialog(): boolean {
         return this.resumedPauseButton;

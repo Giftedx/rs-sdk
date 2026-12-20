@@ -457,6 +457,7 @@ export function dispatch(c: LiteClient, opcode: number, buf: Packet, psize: numb
         case ServerProt.P_COUNTDIALOG: {
             c.socialInputOpen = false;
             c.dialogInputOpen = true;
+            c.notifyChatBackInputOpen();
             return;
         }
         case ServerProt.UNSET_MAP_FLAG: {
