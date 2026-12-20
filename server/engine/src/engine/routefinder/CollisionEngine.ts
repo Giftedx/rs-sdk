@@ -8,10 +8,29 @@ export default class CollisionEngine {
     private readonly pages: ((Uint32Array | undefined)[] | undefined)[] = new Array(4096);
     private count: number = 0;
     private baseline: Map<number, Uint32Array> | null = null;
-    private dirtyZones: Set<number> | null = null;
+    private dirtyPages: (Uint8Array | undefined)[] | null = null;
+    private dirtyList: number[] | null = null;
 
     static zoneIndex(x: number, z: number, y: number): number {
         return ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+    }
+
+    private markDirty(zoneIndex: number): void {
+        const pages = this.dirtyPages;
+        if (pages === null) return;
+        const hi = zoneIndex >>> 12;
+        let bits = pages[hi];
+        if (!bits) {
+            bits = new Uint8Array(512);
+            pages[hi] = bits;
+        }
+        const lo = zoneIndex & 0xfff;
+        const byte = lo >>> 3;
+        const bit = 1 << (lo & 7);
+        if ((bits[byte] & bit) === 0) {
+            bits[byte] |= bit;
+            this.dirtyList!.push(zoneIndex);
+        }
     }
 
     freezeBaseline(): void {
@@ -28,20 +47,26 @@ export default class CollisionEngine {
             }
         }
         this.baseline = snap;
-        this.dirtyZones = new Set<number>();
+        this.dirtyPages = new Array(4096);
+        this.dirtyList = [];
     }
 
     restoreBaseline(): boolean {
-        if (this.baseline === null || this.dirtyZones === null) {
+        if (this.baseline === null || this.dirtyPages === null || this.dirtyList === null) {
             return false;
         }
-        const dirty = this.dirtyZones;
-        this.dirtyZones = null;
+        const dirtyPages = this.dirtyPages;
+        const dirtyList = this.dirtyList;
+        this.dirtyPages = null;
+        this.dirtyList = null;
         try {
-            for (const idx of dirty) {
-                const base = this.baseline.get(idx);
+            for (let i = 0; i < dirtyList.length; i++) {
+                const idx = dirtyList[i];
                 const hi = idx >>> 12;
                 const lo = idx & 0xfff;
+                const bits = dirtyPages[hi];
+                if (bits) bits[lo >>> 3] = 0;
+                const base = this.baseline.get(idx);
                 if (base !== undefined) {
                     let page = this.pages[hi];
                     if (!page) {
@@ -63,9 +88,10 @@ export default class CollisionEngine {
                     }
                 }
             }
-            dirty.clear();
+            dirtyList.length = 0;
         } finally {
-            this.dirtyZones = dirty;
+            this.dirtyPages = dirtyPages;
+            this.dirtyList = dirtyList;
         }
         return true;
     }
@@ -75,8 +101,8 @@ export default class CollisionEngine {
     }
 
     private allocateIfAbsentByIndex(zoneIndex: number): Uint32Array {
-        if (this.dirtyZones !== null) {
-            this.dirtyZones.add(zoneIndex);
+        if (this.dirtyPages !== null) {
+            this.markDirty(zoneIndex);
         }
         const hi = zoneIndex >>> 12;
         let page = this.pages[hi];
@@ -100,8 +126,8 @@ export default class CollisionEngine {
 
     deallocateIfPresent(x: number, z: number, y: number): void {
         const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
-        if (this.dirtyZones !== null) {
-            this.dirtyZones.add(idx);
+        if (this.dirtyPages !== null) {
+            this.markDirty(idx);
         }
         const page = this.pages[idx >>> 12];
         if (!page) {
@@ -225,16 +251,61 @@ export default class CollisionEngine {
             const newTile = (newX & 0x7) | ((newZ & 0x7) << 3);
             const invMask = ~mask;
             if (oldIdx === newIdx) {
-                const zone = this.allocateIfAbsentByIndex(oldIdx);
-                zone[oldTile] = (zone[oldTile] & invMask) >>> 0;
-                zone[newTile] = (zone[newTile] | mask) >>> 0;
+                const page = this.pages[oldIdx >>> 12];
+                const zone = page ? page[oldIdx & 0xfff] : undefined;
+                if (zone !== undefined) {
+                    if (this.dirtyPages !== null) this.markDirty(oldIdx);
+                    zone[oldTile] = (zone[oldTile] & invMask) >>> 0;
+                    zone[newTile] = (zone[newTile] | mask) >>> 0;
+                } else {
+                    const alloc = this.allocateIfAbsentByIndex(oldIdx);
+                    alloc[oldTile] = (alloc[oldTile] & invMask) >>> 0;
+                    alloc[newTile] = (alloc[newTile] | mask) >>> 0;
+                }
             } else {
-                const oldZone = this.allocateIfAbsentByIndex(oldIdx);
-                oldZone[oldTile] = (oldZone[oldTile] & invMask) >>> 0;
-                const newZone = this.allocateIfAbsentByIndex(newIdx);
-                newZone[newTile] = (newZone[newTile] | mask) >>> 0;
+                const oldPage = this.pages[oldIdx >>> 12];
+                const oldZone = oldPage ? oldPage[oldIdx & 0xfff] : undefined;
+                if (oldZone !== undefined) {
+                    if (this.dirtyPages !== null) this.markDirty(oldIdx);
+                    oldZone[oldTile] = (oldZone[oldTile] & invMask) >>> 0;
+                } else {
+                    const alloc = this.allocateIfAbsentByIndex(oldIdx);
+                    alloc[oldTile] = (alloc[oldTile] & invMask) >>> 0;
+                }
+                const newPage = this.pages[newIdx >>> 12];
+                const newZone = newPage ? newPage[newIdx & 0xfff] : undefined;
+                if (newZone !== undefined) {
+                    if (this.dirtyPages !== null) this.markDirty(newIdx);
+                    newZone[newTile] = (newZone[newTile] | mask) >>> 0;
+                } else {
+                    const alloc = this.allocateIfAbsentByIndex(newIdx);
+                    alloc[newTile] = (alloc[newTile] | mask) >>> 0;
+                }
             }
             return;
+        }
+        if (size === 2 && oldY === newY && (oldX & 7) <= 6 && (oldZ & 7) <= 6 && (newX & 7) <= 6 && (newZ & 7) <= 6) {
+            const oldIdx = ((oldX >> 3) & 0x7ff) | (((oldZ >> 3) & 0x7ff) << 11) | ((oldY & 0x3) << 22);
+            const newIdx = ((newX >> 3) & 0x7ff) | (((newZ >> 3) & 0x7ff) << 11) | ((newY & 0x3) << 22);
+            if (oldIdx === newIdx) {
+                const page = this.pages[oldIdx >>> 12];
+                const zone = page ? page[oldIdx & 0xfff] : undefined;
+                if (zone !== undefined) {
+                    if (this.dirtyPages !== null) this.markDirty(oldIdx);
+                    const invMask = ~mask;
+                    const ot = (oldX & 7) | ((oldZ & 7) << 3);
+                    zone[ot] = (zone[ot] & invMask) >>> 0;
+                    zone[ot + 1] = (zone[ot + 1] & invMask) >>> 0;
+                    zone[ot + 8] = (zone[ot + 8] & invMask) >>> 0;
+                    zone[ot + 9] = (zone[ot + 9] & invMask) >>> 0;
+                    const nt = (newX & 7) | ((newZ & 7) << 3);
+                    zone[nt] = (zone[nt] | mask) >>> 0;
+                    zone[nt + 1] = (zone[nt + 1] | mask) >>> 0;
+                    zone[nt + 8] = (zone[nt + 8] | mask) >>> 0;
+                    zone[nt + 9] = (zone[nt + 9] | mask) >>> 0;
+                    return;
+                }
+            }
         }
         this.changeSquare(oldX, oldZ, oldY, size, mask, false);
         this.changeSquare(newX, newZ, newY, size, mask, true);
@@ -243,14 +314,174 @@ export default class CollisionEngine {
     ensureSquare(x: number, z: number, y: number, size: number, mask: number): void {
         if (size === 1) {
             const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
-            const zone = this.allocateIfAbsentByIndex(idx);
+            const page = this.pages[idx >>> 12];
+            const zone = page ? page[idx & 0xfff] : undefined;
             const tile = (x & 0x7) | ((z & 0x7) << 3);
-            if ((zone[tile] & mask) !== mask) {
+            if (zone !== undefined) {
+                if ((zone[tile] & mask) === mask) {
+                    return;
+                }
+                if (this.dirtyPages !== null) this.markDirty(idx);
                 zone[tile] = (zone[tile] | mask) >>> 0;
+                return;
             }
+            const alloc = this.allocateIfAbsentByIndex(idx);
+            alloc[tile] = (alloc[tile] | mask) >>> 0;
             return;
         }
-        this.changeSquare(x, z, y, size, mask, true);
+        const yBits = (y & 0x3) << 22;
+        for (let dx = 0; dx < size; dx++) {
+            const tx = x + dx;
+            const zx = (tx >> 3) & 0x7ff;
+            const lx = tx & 0x7;
+            for (let dz = 0; dz < size; dz++) {
+                const tz = z + dz;
+                const idx = zx | (((tz >> 3) & 0x7ff) << 11) | yBits;
+                const page = this.pages[idx >>> 12];
+                const zone = page ? page[idx & 0xfff] : undefined;
+                const tile = lx | ((tz & 0x7) << 3);
+                if (zone !== undefined) {
+                    if ((zone[tile] & mask) === mask) continue;
+                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    zone[tile] = (zone[tile] | mask) >>> 0;
+                } else {
+                    const alloc = this.allocateIfAbsentByIndex(idx);
+                    alloc[tile] = (alloc[tile] | mask) >>> 0;
+                }
+            }
+        }
+    }
+
+    /**
+     * Fused 1x1 normal-collision step resolution + occupancy update (members worlds).
+     * Evaluates diagonal -> X -> Z in the exact same priority order as PathingEntity.validateAndAdvanceStep
+     * without redundant zone lookups or duplicate cardinal queries on blocked tiles.
+     * Returns packed `(stepX + 1) | ((stepZ + 1) << 2)` (5 = stuck).
+     */
+    step1x1NormalAndOcc(y: number, srcX: number, srcZ: number, dx: number, dz: number, extraFlag: number, occMask: number): number {
+        if (dx === 0 && dz === 0) {
+            if (occMask !== 0) {
+                this.ensureSquare(srcX, srcZ, y, 1, occMask);
+            }
+            return 5;
+        }
+        const lx = srcX & 7;
+        const lz = srcZ & 7;
+        const nx = lx + dx;
+        const nz = lz + dz;
+        let stepX = 0;
+        let stepZ = 0;
+
+        // Fast interior path: all candidate tiles live in the single 8x8 zone of (srcX, srcZ).
+        if (((nx | nz) & ~7) === 0) {
+            const idx = ((srcX >> 3) & 0x7ff) | (((srcZ >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
+            const page = this.pages[idx >>> 12];
+            const zone = page ? page[idx & 0xfff] : undefined;
+            if (zone === undefined) {
+                if (occMask !== 0) {
+                    const alloc = this.allocateIfAbsentByIndex(idx);
+                    const tile = lx | (lz << 3);
+                    alloc[tile] = (alloc[tile] | occMask) >>> 0;
+                }
+                return 5;
+            }
+            if (dz === 0) {
+                const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
+                if ((zone[nx | (lz << 3)] & bx) === 0) {
+                    stepX = dx;
+                }
+            } else if (dx === 0) {
+                const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
+                if ((zone[lx | (nz << 3)] & bz) === 0) {
+                    stepZ = dz;
+                }
+            } else {
+                const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
+                const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
+                const okX = (zone[nx | (lz << 3)] & bx) === 0;
+                const okZ = (zone[lx | (nz << 3)] & bz) === 0;
+                if (okX && okZ) {
+                    const bd =
+                        (dx < 0
+                            ? dz < 0
+                                ? CollisionFlag.BLOCK_SOUTH_WEST
+                                : CollisionFlag.BLOCK_NORTH_WEST
+                            : dz < 0
+                                ? CollisionFlag.BLOCK_SOUTH_EAST
+                                : CollisionFlag.BLOCK_NORTH_EAST) | extraFlag;
+                    if ((zone[nx | (nz << 3)] & bd) === 0) {
+                        stepX = dx;
+                        stepZ = dz;
+                    } else {
+                        stepX = dx;
+                    }
+                } else if (okX) {
+                    stepX = dx;
+                } else if (okZ) {
+                    stepZ = dz;
+                }
+            }
+            if (occMask !== 0) {
+                const srcTile = lx | (lz << 3);
+                if (stepX !== 0 || stepZ !== 0) {
+                    const dstTile = (lx + stepX) | ((lz + stepZ) << 3);
+                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    zone[srcTile] = (zone[srcTile] & ~occMask) >>> 0;
+                    zone[dstTile] = (zone[dstTile] | occMask) >>> 0;
+                } else if ((zone[srcTile] & occMask) !== occMask) {
+                    if (this.dirtyPages !== null) this.markDirty(idx);
+                    zone[srcTile] = (zone[srcTile] | occMask) >>> 0;
+                }
+            }
+            return (stepX + 1) | ((stepZ + 1) << 2);
+        }
+
+        // Zone-border path: still avoids duplicate cardinal lookups on blocked tiles.
+        if (dz === 0) {
+            const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
+            if ((this.get(srcX + dx, srcZ, y) & bx) === 0) {
+                stepX = dx;
+            }
+        } else if (dx === 0) {
+            const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
+            if ((this.get(srcX, srcZ + dz, y) & bz) === 0) {
+                stepZ = dz;
+            }
+        } else {
+            const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
+            const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
+            const okX = (this.get(srcX + dx, srcZ, y) & bx) === 0;
+            const okZ = (this.get(srcX, srcZ + dz, y) & bz) === 0;
+            if (okX && okZ) {
+                const bd =
+                    (dx < 0
+                        ? dz < 0
+                            ? CollisionFlag.BLOCK_SOUTH_WEST
+                            : CollisionFlag.BLOCK_NORTH_WEST
+                        : dz < 0
+                            ? CollisionFlag.BLOCK_SOUTH_EAST
+                            : CollisionFlag.BLOCK_NORTH_EAST) | extraFlag;
+                if ((this.get(srcX + dx, srcZ + dz, y) & bd) === 0) {
+                    stepX = dx;
+                    stepZ = dz;
+                } else {
+                    stepX = dx;
+                }
+            } else if (okX) {
+                stepX = dx;
+            } else if (okZ) {
+                stepZ = dz;
+            }
+        }
+
+        if (occMask !== 0) {
+            if (stepX !== 0 || stepZ !== 0) {
+                this.moveSquare(srcX, srcZ, y, srcX + stepX, srcZ + stepZ, y, 1, occMask);
+            } else {
+                this.ensureSquare(srcX, srcZ, y, 1, occMask);
+            }
+        }
+        return (stepX + 1) | ((stepZ + 1) << 2);
     }
 
     private changeSquare(x: number, z: number, y: number, size: number, mask: number, add: boolean): void {

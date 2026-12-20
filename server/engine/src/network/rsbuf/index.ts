@@ -1,7 +1,7 @@
 import { CoordGrid } from './coord.js';
 import { ZoneMap } from './grid.js';
-import { clearObservedNpc, decNpcObservers, getObservedNpcIds, Npc } from './npc.js';
-export { getObservedNpcIds };
+import { clearObservedNpc, decNpcObservers, getObservedNpcIds, NPC_OBSERVERS, Npc } from './npc.js';
+export { getObservedNpcIds, NPC_OBSERVERS };
 import { NpcInfoEncoder, PlayerInfoEncoder } from './info.js';
 import { Player, Chat, ExactMove } from './player.js';
 import { NpcInfoProt, PlayerInfoProt } from './prot.js';
@@ -220,13 +220,16 @@ export function computeNpc(
     }
 
     const packed = ((z & 0x3fff) | ((x & 0x3fff) << 14) | ((y & 0x3) << 28)) >>> 0;
-    if (packed !== npc.coord.packed) {
-        const coord = new CoordGrid(packed);
-        if (CoordGrid.zone(x) !== CoordGrid.zone(npc.coord.x()) || CoordGrid.zone(z) !== CoordGrid.zone(npc.coord.z()) || y !== npc.coord.y()) {
-            ZONE_MAP.zone(npc.coord.x(), npc.coord.y(), npc.coord.z()).removeNpc(nid);
+    const oldPacked = npc.coord.packed;
+    if (packed !== oldPacked) {
+        const oldX = (oldPacked >>> 14) & 0x3fff;
+        const oldY = (oldPacked >>> 28) & 0x3;
+        const oldZ = oldPacked & 0x3fff;
+        if ((x >> 3) !== (oldX >> 3) || (z >> 3) !== (oldZ >> 3) || y !== oldY) {
+            ZONE_MAP.zone(oldX, oldY, oldZ).removeNpc(nid);
             ZONE_MAP.zone(x, y, z).addNpc(nid);
         }
-        npc.coord = coord;
+        npc.coord.packed = packed;
     }
 
     npc.ntype = ntype;
@@ -271,6 +274,33 @@ export function computeNpc(
     }
 }
 
+/**
+ * Update only zone-map membership and coord for an unobserved, unmasked NPC outside
+ * every online player's view zones. Caller invalidates its full-sync cache so the NPC
+ * resyncs completely if it later enters a player's view zones.
+ */
+export function moveNpcZone(nid: number, x: number, y: number, z: number): void {
+    if (nid === -1) {
+        return;
+    }
+    const npc = NPCS[nid];
+    if (!npc) {
+        return;
+    }
+    const packed = ((z & 0x3fff) | ((x & 0x3fff) << 14) | ((y & 0x3) << 28)) >>> 0;
+    const oldPacked = npc.coord.packed;
+    if (packed !== oldPacked) {
+        const oldX = (oldPacked >>> 14) & 0x3fff;
+        const oldY = (oldPacked >>> 28) & 0x3;
+        const oldZ = oldPacked & 0x3fff;
+        if ((x >> 3) !== (oldX >> 3) || (z >> 3) !== (oldZ >> 3) || y !== oldY) {
+            ZONE_MAP.zone(oldX, oldY, oldZ).removeNpc(nid);
+            ZONE_MAP.zone(x, y, z).addNpc(nid);
+        }
+        npc.coord.packed = packed;
+    }
+}
+
 export function npcInfo(pos: number, pid: number, dx: number, dz: number, rebuild: boolean): Uint8Array {
     if (pid === -1) {
         return new Uint8Array(0);
@@ -288,6 +318,7 @@ export function addNpc(nid: number, ntype: number): void {
     if (nid === -1 || ntype === -1) {
         return;
     }
+    NPC_OBSERVERS[nid] = 0;
     NPCS[nid] = new Npc(nid, ntype);
 }
 

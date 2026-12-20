@@ -79,8 +79,16 @@ export default class Npc extends PathingEntity {
     private cachedBlockWalk: BlockWalk = BlockWalk.NONE;
     private cachedCollisionStrategy: CollisionType | null = CollisionType.NORMAL;
     private cachedBlockWalkFlag: CollisionFlag = CollisionFlag.NULL;
+    private cachedHuntMode: number = -2;
+    private cachedHuntIsPlayer: boolean = false;
 
     _syncPacked: number = -1;
+    _syncX: number = -1;
+    _syncZ: number = -1;
+    _syncLevel: number = -1;
+    _syncZx: number = -1;
+    _syncZz: number = -1;
+    _syncZLevel: number = -1;
     _syncType: number = -1;
     _syncActive: boolean = false;
     _syncFaceEntity: number = -2;
@@ -147,6 +155,10 @@ export default class Npc extends PathingEntity {
         return this.cachedType;
     }
 
+    protected override isPassthru(): boolean {
+        return this.blockWalk === BlockWalk.NONE && this.getType().moverestrict === MoveRestrict.PASSTHRU;
+    }
+
     protected getCollisionStrategy(): CollisionType | null {
         if (this.cachedTypeId !== this.type || !this.cachedType || this.cachedBlockWalk !== this.blockWalk) {
             this.syncTypeCache();
@@ -187,55 +199,80 @@ export default class Npc extends PathingEntity {
     // ---
 
     turn(): void {
-        // Fast-path for stationary/idle NPCs (active, undelayed, no script/hunt/timer/queue/target/waypoints).
-        // Preserves exact lifecycleTick decrement, regenClock, Math.random() draw order, and stuckCounter behavior.
+        let huntIsPlayer = false;
+        if (this.huntMode !== -1) {
+            if (this.cachedHuntMode !== this.huntMode) {
+                this.cachedHuntMode = this.huntMode;
+                const h = HuntType.get(this.huntMode);
+                this.cachedHuntIsPlayer = !!h && h.type === HuntModeType.PLAYER;
+            }
+            huntIsPlayer = this.cachedHuntIsPlayer;
+        }
+
+        // Fast-path for active, undelayed NPCs in WANDER or NONE mode without timers, queues, scripts,
+        // non-player hunt modes, walktriggers, or active targets/facing.
+        // Preserves exact lifecycleTick decrement, huntClock increment, regenClock, Math.random() draw order,
+        // movement, stuckCounter teleport, and validateDistanceWalked behavior.
         if (
             this.isActive &&
             !this.delayed &&
             this.activeScript === null &&
             this.lifecycleTick < 0 &&
-            this.huntMode === -1 &&
+            (this.huntMode === -1 || huntIsPlayer) &&
             this.huntTarget === null &&
             this.timerInterval <= 0 &&
             this.queue.isEmpty() &&
             this.target === null &&
             this.faceEntity === -1 &&
             this.targetX === -1 &&
-            this.waypointIndex === -1 &&
+            this.walktrigger === -1 &&
             this.moveSpeed === MoveSpeed.WALK &&
-            this.x === this.lastTickX &&
-            this.z === this.lastTickZ &&
             (this.targetOp === NpcMode.WANDER || this.targetOp === NpcMode.NONE)
         ) {
             this.lifecycleTick--;
+            if (huntIsPlayer) {
+                this.huntClock++;
+            }
             if (++this.regenClock >= this.regenInterval) {
                 this.regenClock--;
                 this.processRegen();
             }
             if (this.targetOp === NpcMode.WANDER) {
                 const type = this.getType();
-                if (type.moverestrict !== MoveRestrict.NOMOVE && Math.random() < 0.125) {
-                    this.wander(type.wanderrange);
-                    this.updateMovement();
-                    const onSpawn = this.x === this.startX && this.z === this.startZ && this.level === this.startLevel;
-                    if (this.stuckCounter++ > 500) {
-                        if (!onSpawn) {
-                            this.teleport(this.startX, this.startZ, this.startLevel);
-                        }
+                if (type.moverestrict !== MoveRestrict.NOMOVE) {
+                    if (Math.random() < 0.125) {
+                        this.wander(type.wanderrange);
+                    }
+                    if (this.waypointIndex !== -1) {
+                        this.processMovement();
+                    }
+                    if (this.lastTickX !== this.x || this.lastTickZ !== this.z) {
+                        this.lastMovement = World.currentTick + 1;
                         this.stuckCounter = 0;
                     }
-                    this.reorientEntity();
-                    this.reorient();
-                    this.setFaceEntity();
-                    this.validateDistanceWalked();
-                    return;
                 }
                 if (this.stuckCounter++ > 500) {
                     if (this.x !== this.startX || this.z !== this.startZ || this.level !== this.startLevel) {
                         this.teleport(this.startX, this.startZ, this.startLevel);
-                        this.validateDistanceWalked();
                     }
                     this.stuckCounter = 0;
+                }
+                if (this.x !== this.lastTickX || this.z !== this.lastTickZ) {
+                    this.validateDistanceWalked();
+                }
+            } else if (this.waypointIndex !== -1 || this.lastTickX !== this.x || this.lastTickZ !== this.z) {
+                const type = this.getType();
+                if (type.moverestrict !== MoveRestrict.NOMOVE) {
+                    if (this.waypointIndex !== -1) {
+                        this.processMovement();
+                    }
+                    if (this.lastTickX !== this.x || this.lastTickZ !== this.z) {
+                        this.lastMovement = World.currentTick + 1;
+                        this.stuckCounter = 0;
+                    }
+                }
+                if (this.x !== this.lastTickX || this.z !== this.lastTickZ) {
+                    this.validateDistanceWalked();
                 }
             }
             return;
@@ -335,7 +372,14 @@ export default class Npc extends PathingEntity {
         this.delayedUntil = -1;
         this.huntTarget = null;
         this.queue.clear();
+        this.cachedHuntMode = -2;
         this._syncPacked = -1;
+        this._syncX = -1;
+        this._syncZ = -1;
+        this._syncLevel = -1;
+        this._syncZx = -1;
+        this._syncZz = -1;
+        this._syncZLevel = -1;
         this._syncType = -1;
     }
 
@@ -551,6 +595,7 @@ export default class Npc extends PathingEntity {
         this.targetOp = type.defaultmode;
 
         this.huntMode = type.huntmode;
+        this.cachedHuntMode = -2;
         this.huntrange = type.huntrange;
         this.huntClock = 0;
         this.huntTarget = null;
