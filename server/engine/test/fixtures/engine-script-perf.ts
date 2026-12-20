@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import World from '../../src/engine/World';
+import DbTableIndex from '../../src/cache/config/DbTableIndex';
 import ScriptFile from '../../src/engine/script/ScriptFile';
 import { ScriptOpcode } from '../../src/engine/script/ScriptOpcode';
 import ScriptRunner from '../../src/engine/script/ScriptRunner';
@@ -60,6 +61,31 @@ function makeSyntheticScript(
     sf.stringOperands = new Array(opcodes.length).fill('');
     return sf;
 }
+
+test('reusing a script state preserves indexed rows shared by other scripts', () => {
+    const script = makeSyntheticScript(99005, [ScriptOpcode.RETURN], [0]);
+    const index = DbTableIndex['rows'];
+    const column = 0xffff0;
+    const previous = index.get(column);
+    index.set(column, new Map([[42, [17, 23]]]));
+    try {
+        const pending = ScriptRunner.init(script);
+        pending.dbRowQuery = DbTableIndex.find(42, column);
+        pending.execution = ScriptState.NPC_SUSPENDED;
+        const finished = ScriptRunner.init(script);
+        finished.dbRowQuery = DbTableIndex.find(42, column);
+        expect(ScriptRunner.execute(finished)).toBe(ScriptState.FINISHED);
+        ScriptRunner.release(finished);
+        const next = ScriptRunner.init(script);
+        expect(next).toBe(finished);
+        expect(next.dbRowQuery).toEqual([]);
+        expect(DbTableIndex.find(42, column)).toEqual([17, 23]);
+        expect(pending.dbRowQuery).toEqual([17, 23]);
+    } finally {
+        if (previous) index.set(column, previous);
+        else index.delete(column);
+    }
+});
 
 test('ScriptRunner inlined opcodes and ScriptState pooling preserve arithmetic, branches, errors, and clean resets', () => {
     const loopScript = makeSyntheticScript(
