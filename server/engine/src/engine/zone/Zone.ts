@@ -220,6 +220,13 @@ export default class Zone {
         }
     }
 
+    forEachNpc(cb: (npc: Npc) => void): void {
+        if (this.npcsCount === 0) {
+            return;
+        }
+        this.npcs.forEach(cb);
+    }
+
     leave(entity: PathingEntity): void {
         entity.unlink2();
         if (entity instanceof Player) {

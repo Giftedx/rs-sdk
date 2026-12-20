@@ -153,6 +153,7 @@ export default class GameMap {
         }
         this.trackDirtyZones = false;
         try {
+            World.clearNpcDirtyLists();
             for (const zone of this.dirtyZones) {
                 zone.restoreBaseline();
             }
@@ -502,6 +503,14 @@ export function ensureSquareCollision(size: number, x: number, z: number, level:
 
 export function step1x1NormalAndOcc(level: number, srcX: number, srcZ: number, dx: number, dz: number, extraFlag: number, occMask: number): number {
     return rsmod.collisionFlags.step1x1NormalAndOcc(level, srcX, srcZ, dx, dz, extraFlag, occMask);
+}
+
+export function step1x1StrategyAndOcc(level: number, srcX: number, srcZ: number, dx: number, dz: number, extraFlag: number, occMask: number, collision: CollisionType): number {
+    return rsmod.collisionFlags.step1x1StrategyAndOcc(level, srcX, srcZ, dx, dz, extraFlag, occMask, collision);
+}
+
+export function step2x2NormalAndOcc(level: number, srcX: number, srcZ: number, dx: number, dz: number, extraFlag: number, occMask: number): number {
+    return rsmod.collisionFlags.step2x2NormalAndOcc(level, srcX, srcZ, dx, dz, extraFlag, occMask);
 }
 
 /**
