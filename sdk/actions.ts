@@ -707,6 +707,7 @@ export class BotActions {
         }
 
         const logsBefore = this.sdk.countInventoryItems(/logs/i);
+        const msgBaseline = this.helpers.getMessageTick();
         const result = await this.sdk.sendInteractLoc(tree.x, tree.z, tree.id, 1);
 
         if (!result.success) {
@@ -720,9 +721,13 @@ export class BotActions {
         try {
             const finalState = await this.sdk.waitForCondition(state => {
                 if (countItems(state.inventory, /logs/i) > logsBefore) return true;
+                if (this.helpers.checkCantReachMessage(msgBaseline)) return true;
                 return !state.nearbyLocs.some(l => l.x === tree.x && l.z === tree.z && l.id === tree.id);
             }, 30000);
 
+            if (countItems(finalState.inventory, /logs/i) <= logsBefore && this.helpers.checkCantReachMessage(msgBaseline)) {
+                return { success: false, message: `Cannot reach ${tree.name}` };
+            }
             if (countItems(finalState.inventory, /logs/i) <= logsBefore) {
                 return { success: false, message: `${tree.name} was felled by someone else` };
             }
@@ -896,8 +901,7 @@ export class BotActions {
             }
         }
 
-        // Wait one tick before picking up
-        await this.sdk.waitForTicks(1);
+        // No wait before the click: the server walks the player the rest of the way to the item (OpObj).
 
         // Capture startTick AFTER walk so we only check messages from the pickup, not the walk
         const startTick = this.sdk.getState()?.tick || 0;
@@ -966,9 +970,8 @@ export class BotActions {
 
             const pickedUp = this.sdk.getInventory().find(i => i.id === item.id);
 
-            // Wait one tick after picking up
-            await this.sdk.waitForTicks(1);
-
+            // No wait after the gain: the state that shows it is a free tick. A floor pickup takes the item with no
+            // delay, and a table pickup takes it after its p_delay(0) has ended (content player/scripts/pickup.rs2:10-26).
             return { success: true, item: pickedUp, message: `Picked up ${item.name}` };
         } catch {
             return { success: false, message: 'Timed out waiting for pickup', reason: 'timeout' };
@@ -1141,8 +1144,10 @@ export class BotActions {
         const tryOpenDoor = async (): Promise<boolean> => {
             if (doorRetryCount >= MAX_DOOR_RETRIES) return false;
             if (await this.helpers.tryOpenBlockingDoor()) {
+                // No wait: openDoorAt returned on the state that shows the door open, and no door script holds the
+                // player after it opens (content doors/scripts/doors.rs2:6-20, open_and_close_doors.rs2:9-35,
+                // doubledoors.rs2:40-51 run p_delay before the loc change, never after it).
                 doorRetryCount++;
-                await this.sdk.waitForTicks(1);
                 return true;
             }
             // Door open failed — block the nearest openable door in pathfinding
@@ -1243,8 +1248,8 @@ export class BotActions {
                                 if (doorDist <= 1) {
                                     const result = await this.helpers.openDoorAt(door.x, door.z);
                                     if (result === 'opened' || result === 'already_open') {
+                                        // No wait: the walk goes on the state that shows the door open (see tryOpenDoor).
                                         requiredDoorKeys.delete(dk);
-                                        await this.sdk.waitForTicks(1);
                                     } else if (result === 'locked') {
                                         // Definitely locked right now — avoid it for
                                         // this session's next path queries.
@@ -1280,6 +1285,14 @@ export class BotActions {
                     }
                 }
 
+                // A waypoint the player stands on needs no walk: the packet changes nothing, and the stepper's wait
+                // holds the route until the next state (the door tile after a door opens).
+                const here = this.sdk.getState()?.player;
+                if (here && here.worldX === wp.x && here.worldZ === wp.z) {
+                    pos = { x: here.worldX, z: here.worldZ };
+                    if (distTo(pos) <= tolerance) return { success: true, message: 'Arrived' };
+                    continue;
+                }
                 // Intermediate waypoints only need to be passed near (2 tiles);
                 // the final one must honor the caller's tolerance, or a
                 // tolerance of 0/1 can never be met: the stepper reported
@@ -1396,19 +1409,25 @@ export class BotActions {
             }
         }
 
+        const msgBaseline = this.helpers.getMessageTick();
         const result = await this.sdk.sendInteractNpc(npc.index, tradeOpt.opIndex);
         if (!result.success) {
             return result;
         }
 
         try {
+            // "I can't reach that!" means the server dropped the Trade click: the shop
+            // never opens, so end the wait and let the caller send it again.
             const finalState = await this.sdk.waitForCondition(state => {
                 if (state.shop.isOpen) return true;
-                return false;
+                return this.helpers.checkCantReachMessage(msgBaseline);
             }, 10000);
 
             if (finalState.shop.isOpen) {
                 return { success: true, message: `Opened shop: ${this.sdk.getState()?.shop.title}` };
+            }
+            if (this.helpers.checkCantReachMessage(msgBaseline)) {
+                return { success: false, message: `Cannot reach ${npc.name}`, reason: 'cant_reach' };
             }
 
             return { success: false, message: 'Shop did not open' };
@@ -2203,7 +2222,7 @@ export class BotActions {
         const REREQUEST_INTERVAL = 8_000;
         const BUSY_RETRY_DELAY = 3_000;
 
-        let failReason: 'busy' | null = null;
+        let failReason: 'busy' | 'unreached' | null = null;
         while (Date.now() < deadline) {
             failReason = null;
             const current = resolvePlayer();
@@ -2216,8 +2235,20 @@ export class BotActions {
                         failReason = 'busy';
                         return true;
                     }
+                    // "I can't reach that!": the server dropped the request. Send it
+                    // again next tick instead of after the rest of REREQUEST_INTERVAL.
+                    if (state.trade?.isOpen !== true && this.helpers.checkCantReachMessage(msgBaseline)) {
+                        failReason = 'unreached';
+                        return true;
+                    }
                     return state.trade?.isOpen === true;
                 }, Math.min(REREQUEST_INTERVAL, Math.max(1, deadline - Date.now())));
+
+                if (failReason === 'unreached') {
+                    msgBaseline = this.helpers.getMessageTick();
+                    await this.sdk.waitForTicks(1);
+                    continue;
+                }
 
                 if (failReason) {
                     if (options.retryOnBusy && Date.now() + BUSY_RETRY_DELAY < deadline) {
@@ -3922,6 +3953,7 @@ export class BotActions {
         };
 
         // Use bar on anvil
+        const anvilMsgBaseline = this.helpers.getMessageTick();
         const useResult = await this.sdk.sendUseItemOnLoc(bar.slot, anvil.x, anvil.z, anvil.id);
         if (!useResult.success) {
             // Propagate the real failure: a routing cant_reach is not a missing
@@ -3937,10 +3969,12 @@ export class BotActions {
         // Wait for smithing interface to open
         try {
             await this.sdk.waitForCondition(
-                s => s.interface?.isOpen && s.interface.interfaceId === 994,
+                s => (s.interface?.isOpen && s.interface.interfaceId === 994) || this.helpers.checkCantReachMessage(anvilMsgBaseline),
                 5000
             );
-            
+            if (this.helpers.checkCantReachMessage(anvilMsgBaseline) && this.sdk.getState()?.interface?.interfaceId !== 994) {
+                return { success: false, message: `Cannot reach ${anvil.name}`, reason: 'cant_reach' };
+            }
         } catch {
             return { success: false, message: 'Smithing interface did not open', reason: 'interface_not_opened' };
         }
@@ -4762,6 +4796,7 @@ export class BotActions {
         }
 
         // Use bar on furnace to open jewelry interface (4161)
+        const furnaceMsgBaseline = this.helpers.getMessageTick();
         const useResult = await this.sdk.sendUseItemOnLoc(bar.slot, furnace.x, furnace.z, furnace.id);
         if (!useResult.success) {
             return { success: false, message: useResult.message, reason: 'no_furnace' };
@@ -4770,9 +4805,12 @@ export class BotActions {
         // Wait for jewelry crafting interface to open
         try {
             await this.sdk.waitForCondition(
-                s => s.interface?.isOpen && s.interface.interfaceId === 4161,
+                s => (s.interface?.isOpen && s.interface.interfaceId === 4161) || this.helpers.checkCantReachMessage(furnaceMsgBaseline),
                 5000
             );
+            if (this.helpers.checkCantReachMessage(furnaceMsgBaseline) && this.sdk.getState()?.interface?.interfaceId !== 4161) {
+                return { success: false, message: 'Cannot reach furnace', reason: 'no_furnace' };
+            }
         } catch {
             return { success: false, message: 'Jewelry crafting interface did not open', reason: 'interface_not_opened' };
         }
