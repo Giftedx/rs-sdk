@@ -15,6 +15,30 @@ import { collisionFlags } from '../../src/engine/GameMap';
 import { CollisionFlag } from '../../src/engine/routefinder/index';
 import NpcType from '../../src/cache/config/NpcType';
 import { toBase37 } from '../../src/util/JString';
+import { simRandState } from '../../src/simseed';
+
+test('World trace counts random draws across unsigned counter wrap', () => {
+    const trace = (World as unknown as { simTrace(): void }).simTrace;
+    const sample = {
+        players: [{ x: 0, z: 0, level: 0, slot: 1 }],
+        npcs: { prepareActiveCache: () => [] },
+        loginRequests: new Set(), logoutRequests: new Set(),
+        currentTick: 10, simAnchorTick: 0, simLate: 0,
+        simTraceDraws: 0xffffffff, simTraceLines: [] as string[],
+    };
+    const saved = simRandState[1];
+    try {
+        simRandState[1] = 0;
+        trace.call(sample);
+        sample.currentTick++;
+        simRandState[1] = 3;
+        trace.call(sample);
+        expect(sample.simTraceLines.map(line => line.split(' r=')[1]?.split(' ')[0])).toEqual(['1', '3']);
+        expect(simRandState[1]).toBe(3);
+    } finally {
+        simRandState[1] = saved;
+    }
+});
 
 function makeSyntheticScript(
     id: number,

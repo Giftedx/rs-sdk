@@ -840,7 +840,8 @@ class World {
         const active = this.npcs.prepareActiveCache();
         const nn = active.length, nh = simNpcHash(active);
         const curDraws = getSimRandDraws();
-        const draws = curDraws - this.simTraceDraws;
+        // The cumulative counter is a Uint32. A tick can cross its wrap point.
+        const draws = (curDraws - this.simTraceDraws) >>> 0;
         this.simTraceDraws = curDraws;
         this.simTraceLines.push(`n=${this.currentTick - this.simAnchorTick} t=${this.currentTick} ph=${ph.toString(16)} nh=${nh.toString(16)} np=${np} nn=${nn} r=${draws} io=${this.loginRequests.size}/${this.logoutRequests.size} late=${this.simLate}`);
         if (this.simTraceLines.length >= 50 || !np) { fs.appendFileSync(process.env.SIM_TRACE_FILE!, this.simTraceLines.join('\n') + '\n'); this.simTraceLines = []; }
