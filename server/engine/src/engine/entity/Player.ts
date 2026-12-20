@@ -1916,6 +1916,20 @@ export default class Player extends PathingEntity {
         return varp.type === ScriptVarType.STRING ? this.varsString[varp.id] : this.vars[varp.id];
     }
 
+    // rs-sdk: the bot_delayed varp tells a bot whether the engine refuses a command next tick. processClientsIn
+    // refuses input while delayed, before processPlayers clears an ended delay, so the value at the end of this
+    // player's turn is the answer: 2 delayed, 1 free. Sent once at the first turn and then on each change.
+    private botDelayedSent: number = 0;
+
+    syncBotDelayed(): void {
+        const id = VarPlayerType.getId('bot_delayed');
+        if (id === -1) return;
+        const value = this.delayed ? 2 : 1;
+        if (value === this.botDelayedSent) return;
+        this.botDelayedSent = value;
+        this.setVar(id, value);
+    }
+
     setVar(id: number, value: number | string) {
         const varp = VarPlayerType.get(id);
         if (!varp) {

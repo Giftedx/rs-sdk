@@ -25,7 +25,7 @@ import { describe, expect, test } from 'bun:test';
     }
 };
 
-const { BotStateCollector } = await import('./StateCollector.js');
+const { BotStateCollector, botDelayed, BOT_DELAYED_VARP } = await import('./StateCollector.js');
 const { default: IfType } = await import('#/config/IfType.js');
 const { default: ObjType } = await import('#/config/ObjType.js');
 
@@ -374,5 +374,18 @@ describe('BotStateCollector combat styles', () => {
             { index: 0, name: 'Style 0', type: 'Unknown', trainsSkills: [], damageType: 'Unknown' },
             { index: 1, name: 'Style 1', type: 'Unknown', trainsSkills: [], damageType: 'Unknown' }
         ]);
+    });
+});
+
+describe('botDelayed', () => {
+    test('reads the bot_delayed varp: 2 delayed, 1 free, and no field when the server did not send it', () => {
+        const varps = new Array(5000).fill(0);
+        expect(botDelayed(varps)).toEqual({});
+        expect(botDelayed(undefined)).toEqual({});
+        varps[BOT_DELAYED_VARP] = 2;
+        expect(botDelayed(varps)).toEqual({ delayed: true });
+        varps[BOT_DELAYED_VARP] = 1;
+        expect(botDelayed(varps)).toEqual({ delayed: false });
+        expect('delayed' in botDelayed([])).toBe(false);
     });
 });

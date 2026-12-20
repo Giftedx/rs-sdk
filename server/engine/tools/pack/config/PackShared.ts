@@ -785,8 +785,8 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                // Extended through pvp_death_mark1000; canonical prefix CRC 266133304.
-                return Packet.checkcrc(client.data, 0, client.pos, -1397499701);
+                // Extended through bot_delayed 1003 (rs-sdk reserved ids 1000+); canonical prefix CRC 266133304.
+                return Packet.checkcrc(client.data, 0, client.pos, 1029493292);
             }
         );
     }

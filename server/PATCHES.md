@@ -253,6 +253,12 @@ Reserved (fixed since 289; upstream `377-wip` tops out at interface 18785 / varp
       `PlayerLoading.load` still moves a value found at **358** (its 274 id) to `pvp_death_mark`;
       safe because 289's varp 358 is temp-scoped and never saved. Keep that shim until no pre-289
       saves remain (prod saves + `market.sqlite` checkpoints).
+- [ ] **`bot_delayed` varp 1003** (`player/configs/bot.varp`, temp, transmit). `World.processPlayers`
+      calls `Player.syncBotDelayed` at the end of each player turn: 2 when `player.delayed` holds (the
+      next tick's `processClientsIn` refuses input), 1 when it does not, sent once and on each change.
+      The lite and browser clients store it like any varp; `StateCollector` exposes `player.delayed`
+      for 1 or 2 and leaves it out for 0 (a server that does not send it). The client varp archive
+      CRC in `PackShared.ts` covers id 1003. Test: `server/engine/test/bot-delayed.test.ts`.
 - [ ] Numeric reserved ids outside content: `sdk/actions.ts` `NEVER_AUTO_CLOSE` (40000) and
       `sdk/test/ge-actions.test.ts`. Engine code resolves GE components by name (`Component.getId`).
 

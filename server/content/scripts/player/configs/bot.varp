@@ -1,0 +1,6 @@
+// rs-sdk: the engine sets this each tick (Player.syncBotDelayed): 1 when a command next tick runs, 2 when the player
+// is delayed (p_delay) and the next tick refuses it. 0 means the server did not send it. Bots read it; content does not.
+[bot_delayed]
+protect=no
+scope=temp
+transmit=yes
