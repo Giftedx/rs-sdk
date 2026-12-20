@@ -290,3 +290,246 @@ test('rsbuf.npcInfo rebuild and teleport decrement NPC_OBSERVERS and clean getOb
     }
 });
 
+function refStep1x1StrategyAndOcc(
+    flags: CollisionEngine,
+    y: number,
+    srcX: number,
+    srcZ: number,
+    dx: number,
+    dz: number,
+    extraFlag: number,
+    occMask: number,
+    collision: CollisionType
+): number {
+    let stepX = 0;
+    let stepZ = 0;
+    if (dx !== 0 && dz !== 0 && canTravel(flags, y, srcX, srcZ, dx, dz, 1, extraFlag, collision)) {
+        stepX = dx;
+        stepZ = dz;
+    } else if (dx !== 0 && canTravel(flags, y, srcX, srcZ, dx, 0, 1, extraFlag, collision)) {
+        stepX = dx;
+    } else if (dz !== 0 && canTravel(flags, y, srcX, srcZ, 0, dz, 1, extraFlag, collision)) {
+        stepZ = dz;
+    }
+    if (occMask !== 0) {
+        if (stepX !== 0 || stepZ !== 0) {
+            flags.moveSquare(srcX, srcZ, y, srcX + stepX, srcZ + stepZ, y, 1, occMask);
+        } else {
+            flags.ensureSquare(srcX, srcZ, y, 1, occMask);
+        }
+    }
+    return (stepX + 1) | ((stepZ + 1) << 2);
+}
+
+function refStep2x2NormalAndOcc(
+    flags: CollisionEngine,
+    y: number,
+    srcX: number,
+    srcZ: number,
+    dx: number,
+    dz: number,
+    extraFlag: number,
+    occMask: number
+): number {
+    let stepX = 0;
+    let stepZ = 0;
+    if (dx !== 0 && canTravel(flags, y, srcX, srcZ, dx, 0, 2, extraFlag, CollisionType.NORMAL)) {
+        stepX = dx;
+    } else if (dz !== 0 && canTravel(flags, y, srcX, srcZ, 0, dz, 2, extraFlag, CollisionType.NORMAL)) {
+        stepZ = dz;
+    }
+    if (occMask !== 0) {
+        if (stepX !== 0 || stepZ !== 0) {
+            flags.moveSquare(srcX, srcZ, y, srcX + stepX, srcZ + stepZ, y, 2, occMask);
+        } else {
+            flags.ensureSquare(srcX, srcZ, y, 2, occMask);
+        }
+    }
+    return (stepX + 1) | ((stepZ + 1) << 2);
+}
+
+test('step1x1StrategyAndOcc matches reference canTravel + occupancy across BLOCKED, INDOORS, OUTDOORS and LINE_OF_SIGHT', () => {
+    const dirs: [number, number][] = [
+        [-1, -1], [-1, 0], [-1, 1],
+        [0, -1],           [0, 1],
+        [1, -1],  [1, 0],  [1, 1],
+    ];
+    const origins: [number, number][] = [
+        [3220, 3220], // interior
+        [3216, 3220], // west border
+        [3223, 3223], // NE corner
+    ];
+    const strategies: CollisionType[] = [
+        CollisionType.BLOCKED,
+        CollisionType.INDOORS,
+        CollisionType.OUTDOORS,
+        CollisionType.LINE_OF_SIGHT,
+    ];
+    const extraFlag = CollisionFlag.BLOCK_NPC_AND_PLAYERS | CollisionFlag.NPC_OCC | CollisionFlag.PLAYER_OCC;
+    const occMask = CollisionFlag.NPC_OCC;
+    const baseFlags = [
+        CollisionFlag.OPEN,
+        CollisionFlag.FLOOR,
+        CollisionFlag.ROOF,
+        CollisionFlag.LOC_PROJ_BLOCKER,
+    ];
+
+    for (const collision of strategies) {
+        for (const [sx, sz] of origins) {
+            for (const [dx, dz] of dirs) {
+                for (let b = 0; b < baseFlags.length; b++) {
+                    const fRef = new CollisionEngine();
+                    const fOpt = new CollisionEngine();
+                    const bg = baseFlags[b]!;
+                    for (let ox = -1; ox <= 1; ox++) {
+                        for (let oz = -1; oz <= 1; oz++) {
+                            fRef.allocateIfAbsent(sx + ox, sz + oz, 0);
+                            fOpt.allocateIfAbsent(sx + ox, sz + oz, 0);
+                            if (bg !== CollisionFlag.OPEN) {
+                                fRef.add(sx + ox, sz + oz, 0, bg);
+                                fOpt.add(sx + ox, sz + oz, 0, bg);
+                            }
+                        }
+                    }
+                    fRef.add(sx, sz, 0, occMask);
+                    fOpt.add(sx, sz, 0, occMask);
+                    // Block diagonal on odd rounds to exercise cardinal fallback
+                    if (b & 1) {
+                        const blk = collision === CollisionType.LINE_OF_SIGHT ? CollisionFlag.LOC_PROJ_BLOCKER : CollisionFlag.LOC;
+                        fRef.add(sx + dx, sz + dz, 0, blk);
+                        fOpt.add(sx + dx, sz + dz, 0, blk);
+                    }
+                    fRef.freezeBaseline();
+                    fOpt.freezeBaseline();
+
+                    const rRef = refStep1x1StrategyAndOcc(fRef, 0, sx, sz, dx, dz, extraFlag, occMask, collision);
+                    const rOpt = fOpt.step1x1StrategyAndOcc(0, sx, sz, dx, dz, extraFlag, occMask, collision);
+                    expect(rOpt).toBe(rRef);
+                    for (let ox = -1; ox <= 1; ox++) {
+                        for (let oz = -1; oz <= 1; oz++) {
+                            expect(fOpt.get(sx + ox, sz + oz, 0)).toBe(fRef.get(sx + ox, sz + oz, 0));
+                        }
+                    }
+                    expect(fOpt.restoreBaseline()).toBe(true);
+                    expect(fRef.restoreBaseline()).toBe(true);
+                    for (let ox = -1; ox <= 1; ox++) {
+                        for (let oz = -1; oz <= 1; oz++) {
+                            expect(fOpt.get(sx + ox, sz + oz, 0)).toBe(fRef.get(sx + ox, sz + oz, 0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+});
+
+test('step2x2NormalAndOcc matches reference size-2 cardinal canTravel + occupancy across interior, borders, and blocked tiles', () => {
+    const dirs: [number, number][] = [
+        [-1, -1], [-1, 0], [-1, 1],
+        [0, -1],           [0, 1],
+        [1, -1],  [1, 0],  [1, 1],
+    ];
+    const origins: [number, number][] = [
+        [3219, 3219], // interior (lx=3, lz=3)
+        [3216, 3219], // west border (lx=0)
+        [3222, 3219], // east border (lx=6, footprint spans 6..7)
+        [3223, 3223], // straddling NE corner across 4 zones
+    ];
+    const extraFlag = CollisionFlag.BLOCK_NPC_AND_PLAYERS | CollisionFlag.NPC_OCC | CollisionFlag.PLAYER_OCC;
+    const occMasks = [0, CollisionFlag.NPC_OCC, CollisionFlag.NPC_OCC | CollisionFlag.BLOCK_NPC_AND_PLAYERS];
+
+    for (const [sx, sz] of origins) {
+        for (const [dx, dz] of dirs) {
+            for (const occMask of occMasks) {
+                for (let blockMode = 0; blockMode < 4; blockMode++) {
+                    const fRef = new CollisionEngine();
+                    const fOpt = new CollisionEngine();
+                    for (let ox = -1; ox <= 2; ox++) {
+                        for (let oz = -1; oz <= 2; oz++) {
+                            fRef.allocateIfAbsent(sx + ox, sz + oz, 0);
+                            fOpt.allocateIfAbsent(sx + ox, sz + oz, 0);
+                        }
+                    }
+                    if (occMask !== 0) {
+                        for (let ox = 0; ox < 2; ox++) {
+                            for (let oz = 0; oz < 2; oz++) {
+                                fRef.add(sx + ox, sz + oz, 0, occMask);
+                                fOpt.add(sx + ox, sz + oz, 0, occMask);
+                            }
+                        }
+                    }
+                    // Block one edge tile on X or Z to exercise cardinal fallback and stuck path
+                    if (blockMode === 1 && dx !== 0) {
+                        const bx = dx < 0 ? sx - 1 : sx + 2;
+                        fRef.add(bx, sz + 1, 0, CollisionFlag.LOC);
+                        fOpt.add(bx, sz + 1, 0, CollisionFlag.LOC);
+                    } else if (blockMode === 2 && dz !== 0) {
+                        const bz = dz < 0 ? sz - 1 : sz + 2;
+                        fRef.add(sx + 1, bz, 0, CollisionFlag.LOC);
+                        fOpt.add(sx + 1, bz, 0, CollisionFlag.LOC);
+                    } else if (blockMode === 3) {
+                        if (dx !== 0) {
+                            const bx = dx < 0 ? sx - 1 : sx + 2;
+                            fRef.add(bx, sz, 0, CollisionFlag.LOC);
+                            fOpt.add(bx, sz, 0, CollisionFlag.LOC);
+                        }
+                        if (dz !== 0) {
+                            const bz = dz < 0 ? sz - 1 : sz + 2;
+                            fRef.add(sx, bz, 0, CollisionFlag.LOC);
+                            fOpt.add(sx, bz, 0, CollisionFlag.LOC);
+                        }
+                    }
+                    fRef.freezeBaseline();
+                    fOpt.freezeBaseline();
+
+                    const rRef = refStep2x2NormalAndOcc(fRef, 0, sx, sz, dx, dz, extraFlag, occMask);
+                    const rOpt = fOpt.step2x2NormalAndOcc(0, sx, sz, dx, dz, extraFlag, occMask);
+                    expect(rOpt).toBe(rRef);
+                    for (let ox = -1; ox <= 2; ox++) {
+                        for (let oz = -1; oz <= 2; oz++) {
+                            expect(fOpt.get(sx + ox, sz + oz, 0)).toBe(fRef.get(sx + ox, sz + oz, 0));
+                        }
+                    }
+                    expect(fOpt.restoreBaseline()).toBe(true);
+                    expect(fRef.restoreBaseline()).toBe(true);
+                    for (let ox = -1; ox <= 2; ox++) {
+                        for (let oz = -1; oz <= 2; oz++) {
+                            expect(fOpt.get(sx + ox, sz + oz, 0)).toBe(fRef.get(sx + ox, sz + oz, 0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+});
+
+test('rsbuf.evictNpcZone prevents ghost visibility at old zone and re-syncs byte-identically on re-entry', () => {
+    const pid = 2004;
+    const nid = 15005;
+    rsbuf.addPlayer(pid);
+    rsbuf.addNpc(nid, 88);
+    try {
+        // Sync NPC at zone A (3220, 3220), then evict it (simulating leaving player view zones).
+        rsbuf.computeNpc(3220, 0, 3220, nid, 88, false, false, -1, -1, true, 0, -1, -1, -1, 6441, 6441, -1, -1, -1, -1, 10, 10, -1, -1, null, -1, -1, -1);
+        rsbuf.evictNpcZone(nid);
+        rsbuf.cleanup();
+
+        // Player arrives at zone A: evicted NPC must NOT appear as a ghost.
+        rsbuf.computePlayer(3220, 0, 3220, 3220, 3220, pid, true, true, -1, -1, rsbuf.Visibility.DEFAULT, true, 0, new Uint8Array(0), -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 10, -1, -1, null, null, -1, -1, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+        rsbuf.npcInfo(0, pid, 0, 0, true);
+        expect(rsbuf.hasNpc(pid, nid)).toBe(false);
+        expect(rsbuf.NPC_OBSERVERS[nid]).toBe(0);
+
+        // NPC re-enters zone A via computeNpc: player immediately observes it again.
+        rsbuf.computeNpc(3221, 0, 3220, nid, 88, false, false, -1, -1, true, 0, -1, -1, -1, 6443, 6441, -1, -1, -1, -1, 10, 10, -1, -1, null, -1, -1, -1);
+        rsbuf.npcInfo(0, pid, 0, 0, false);
+        expect(rsbuf.hasNpc(pid, nid)).toBe(true);
+        expect(rsbuf.NPC_OBSERVERS[nid]).toBe(1);
+    } finally {
+        rsbuf.removePlayer(pid);
+        rsbuf.removeNpc(nid);
+        rsbuf.cleanup();
+    }
+});
+
+

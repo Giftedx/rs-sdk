@@ -123,4 +123,14 @@ export default class DoublyLinkList<T extends DoublyLinkable> {
         }
         return new DoublyLinkListIterator(this, reverse);
     }
+
+    forEach(cb: (node: T) => void): void {
+        const sentinel = this.sentinel;
+        let node = sentinel.next2;
+        while (node && node !== sentinel) {
+            const next = node.next2;
+            cb(node as T);
+            node = next;
+        }
+    }
 }

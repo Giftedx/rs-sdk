@@ -188,6 +188,161 @@ class World {
     readonly players: Player[] = new Array(2048);
 
     readonly npcs: NpcList = new NpcList(World.NPCS);
+    private prevNearNpcs: Npc[] = [];
+    private currNearNpcs: Npc[] = [];
+    private dirtyInfoNpcsA: Npc[] = [];
+    private dirtyInfoNpcsB: Npc[] = [];
+    private dirtyCleanupNpcsA: Npc[] = [];
+    private dirtyCleanupNpcsB: Npc[] = [];
+    // Bit 0: currently inserted in rsbuf ZONE_MAP; Bit 1: queued in dirtyInfoNpcsA.
+    private readonly npcInfoFlags: Uint8Array = new Uint8Array(World.NPCS);
+    // 0: clean; 1: walk-only cleanup; 2: full resetEntity(false).
+    private readonly npcCleanupFlags: Uint8Array = new Uint8Array(World.NPCS);
+    private readonly npcInfoStamp: Int32Array = new Int32Array(World.NPCS);
+    private infoStampCounter: number = 0;
+    private readonly syncNearNpcBound = (npc: Npc): void => {
+        this.syncNpcInfo(npc, true);
+    };
+
+    private syncNpcInfo(npc: Npc, trackNear: boolean): void {
+        const nid = npc.nid;
+        const stamp = this.infoStampCounter;
+        if (nid === -1 || this.npcInfoStamp[nid] === stamp) {
+            return;
+        }
+        this.npcInfoStamp[nid] = stamp;
+        if (trackNear) {
+            this.currNearNpcs.push(npc);
+        }
+        const level = npc.level;
+        const infoFlags = this.npcInfoFlags;
+        if (
+            (infoFlags[nid] & 1) !== 0 &&
+            npc.walkDir === -1 &&
+            npc.masks === 0 &&
+            npc.x === npc._syncX &&
+            npc.z === npc._syncZ &&
+            level === npc._syncLevel &&
+            !npc.tele &&
+            !npc.jump &&
+            npc.runDir === -1 &&
+            npc.hitmarkDamage === -1 &&
+            npc.hitmark2Damage === -1 &&
+            npc.animId === -1 &&
+            npc.spotanimId === -1 &&
+            npc.faceSquareX === -1 &&
+            npc.sayMessage === null &&
+            npc.type === npc._syncType &&
+            npc.isActive === npc._syncActive &&
+            npc.faceEntity === npc._syncFaceEntity &&
+            npc.faceAngleX === npc._syncAngleX &&
+            npc.faceAngleZ === npc._syncAngleZ
+        ) {
+            return;
+        }
+        npc._syncX = npc.x;
+        npc._syncZ = npc.z;
+        npc._syncLevel = level;
+        npc._syncZx = npc.x >> 3;
+        npc._syncZz = npc.z >> 3;
+        npc._syncZLevel = level;
+        npc._syncType = npc.type;
+        npc._syncActive = npc.isActive;
+        npc._syncFaceEntity = npc.faceEntity;
+        npc._syncAngleX = npc.faceAngleX;
+        npc._syncAngleZ = npc.faceAngleZ;
+        infoFlags[nid] |= 1;
+
+        rsbuf.computeNpc(
+            npc.x,
+            level,
+            npc.z,
+            nid,
+            npc.type,
+            npc.tele,
+            npc.jump,
+            npc.runDir,
+            npc.walkDir,
+            npc.isActive,
+            npc.masks,
+            npc.faceEntity,
+            npc.faceSquareX,
+            npc.faceSquareZ,
+            npc.faceAngleX,
+            npc.faceAngleZ,
+            npc.hitmarkDamage,
+            npc.hitmarkType,
+            npc.hitmark2Damage,
+            npc.hitmark2Type,
+            npc.levels[NpcStat.HITPOINTS],
+            npc.baseLevels[NpcStat.HITPOINTS],
+            npc.animId,
+            npc.animDelay,
+            npc.sayMessage,
+            npc.spotanimId,
+            npc.spotanimHeight,
+            npc.spotanimTime
+        );
+    }
+
+    private syncPlayerInfoBox(py: number, zxMin: number, zxMax: number, zzMin: number, zzMax: number): void {
+        const gameMap = this.gameMap;
+        const cb = this.syncNearNpcBound;
+        for (let zx = zxMin; zx <= zxMax; zx++) {
+            const bx = zx << 3;
+            for (let zz = zzMin; zz <= zzMax; zz++) {
+                const zone = gameMap.getZoneIfPresent(bx, zz << 3, py);
+                if (zone && zone.totalNpcs > 0) {
+                    zone.forEachNpc(cb);
+                }
+            }
+        }
+    }
+
+    markNpcInfoDirty(npc: Npc): void {
+        const nid = npc.nid;
+        if (nid < 0 || nid >= World.NPCS) {
+            return;
+        }
+        if ((this.npcInfoFlags[nid] & 2) === 0) {
+            this.npcInfoFlags[nid] |= 2;
+            this.dirtyInfoNpcsA.push(npc);
+        }
+    }
+
+    markNpcCleanup(npc: Npc, level: number): void {
+        const nid = npc.nid;
+        if (nid < 0 || nid >= World.NPCS) {
+            return;
+        }
+        const cur = this.npcCleanupFlags[nid];
+        if (cur === 0) {
+            this.npcCleanupFlags[nid] = level;
+            this.dirtyCleanupNpcsA.push(npc);
+        } else if (level > cur) {
+            this.npcCleanupFlags[nid] = level;
+        }
+    }
+
+    clearNpcTracking(nid: number): void {
+        if (nid >= 0 && nid < World.NPCS) {
+            this.npcInfoFlags[nid] = 0;
+            this.npcCleanupFlags[nid] = 0;
+            this.npcInfoStamp[nid] = 0;
+        }
+    }
+
+    clearNpcDirtyLists(): void {
+        this.prevNearNpcs.length = 0;
+        this.currNearNpcs.length = 0;
+        this.dirtyInfoNpcsA.length = 0;
+        this.dirtyInfoNpcsB.length = 0;
+        this.dirtyCleanupNpcsA.length = 0;
+        this.dirtyCleanupNpcsB.length = 0;
+        this.npcInfoFlags.fill(0);
+        this.npcCleanupFlags.fill(0);
+        this.npcInfoStamp.fill(0);
+    }
 
     // zones
     readonly zonesTracking: Set<Zone> = new Set();
@@ -1416,29 +1571,14 @@ class World {
             return;
         }
 
-        let pCount = 0;
-        let p0y = 0, p0zxMin = 0, p0zxMax = 0, p0zzMin = 0, p0zzMax = 0;
-        let p1y = 0, p1zxMin = 0, p1zxMax = 0, p1zzMin = 0, p1zzMax = 0;
-        let p2y = 0, p2zxMin = 0, p2zxMax = 0, p2zzMin = 0, p2zzMax = 0;
-        let p3y = 0, p3zxMin = 0, p3zxMax = 0, p3zzMin = 0, p3zzMax = 0;
+        const stamp = ++this.infoStampCounter;
+        const observed = rsbuf.NPC_OBSERVERS;
+        const infoFlags = this.npcInfoFlags;
+        const infoStamp = this.npcInfoStamp;
+        const currNear = this.currNearNpcs;
+        currNear.length = 0;
 
-        // TODO: benchmark this?
         for (const player of this.playerLoop.all()) {
-            const zxMin = Math.max(player.x - 15, 0) >> 3;
-            const zxMax = Math.min(player.x + 15, 0xffff) >> 3;
-            const zzMin = Math.max(player.z - 15, 0) >> 3;
-            const zzMax = Math.min(player.z + 15, 0xffff) >> 3;
-            if (pCount === 0) {
-                p0y = player.level; p0zxMin = zxMin; p0zxMax = zxMax; p0zzMin = zzMin; p0zzMax = zzMax;
-            } else if (pCount === 1) {
-                p1y = player.level; p1zxMin = zxMin; p1zxMax = zxMax; p1zzMin = zzMin; p1zzMax = zzMax;
-            } else if (pCount === 2) {
-                p2y = player.level; p2zxMin = zxMin; p2zxMax = zxMax; p2zzMin = zzMin; p2zzMax = zzMax;
-            } else if (pCount === 3) {
-                p3y = player.level; p3zxMin = zxMin; p3zxMax = zxMax; p3zzMin = zzMin; p3zzMax = zzMax;
-            }
-            pCount++;
-
             // facing (reorientEntity/reorient) runs in the player's turn (processPlayers), not here.
             player.buildArea.rebuildNormal(); // set origin before compute player is why this is above.
 
@@ -1489,109 +1629,69 @@ class World {
                 player.exactMoveEnd,
                 player.exactMoveFacing
             );
+
+            // 1. Sync NPCs within this player's 5x5 view-zone box (preserves Zone insertion order;
+            // infoStamp deduplicates overlapping boxes across players in O(1)).
+            const zxMin = Math.max(player.x - 15, 0) >> 3;
+            const zxMax = Math.min(player.x + 15, 0xffff) >> 3;
+            const zzMin = Math.max(player.z - 15, 0) >> 3;
+            const zzMax = Math.min(player.z + 15, 0xffff) >> 3;
+            this.syncPlayerInfoBox(player.level, zxMin, zxMax, zzMin, zzMax);
         }
 
-        const npcInfoCache = this.npcs.prepareActiveCache();
-        const observed = rsbuf.NPC_OBSERVERS;
-        for (let i = 0; i < npcInfoCache.length; i++) {
-            const npc = npcInfoCache[i];
-            const zx = npc.x >> 3;
-            const zz = npc.z >> 3;
-            const level = npc.level;
-            if (npc.masks === 0 && observed[npc.nid] === 0) {
-                let near = false;
-                if (pCount === 0) {
-                    near = false;
-                } else if (pCount === 1) {
-                    near = level === p0y && zx >= p0zxMin && zx <= p0zxMax && zz >= p0zzMin && zz <= p0zzMax;
-                } else if (pCount <= 4) {
-                    near =
-                        (level === p0y && zx >= p0zxMin && zx <= p0zxMax && zz >= p0zzMin && zz <= p0zzMax) ||
-                        (pCount > 1 && level === p1y && zx >= p1zxMin && zx <= p1zxMax && zz >= p1zzMin && zz <= p1zzMax) ||
-                        (pCount > 2 && level === p2y && zx >= p2zxMin && zx <= p2zxMax && zz >= p2zzMin && zz <= p2zzMax) ||
-                        (pCount > 3 && level === p3y && zx >= p3zxMin && zx <= p3zxMax && zz >= p3zzMin && zz <= p3zzMax);
-                } else {
-                    near = this.gameMap.getZoneGrid(level).isFlagged(zx, zz, 2);
-                }
-                if (!near) {
-                    if (zx !== npc._syncZx || zz !== npc._syncZz || level !== npc._syncZLevel) {
-                        rsbuf.moveNpcZone(npc.nid, npc.x, level, npc.z);
-                        npc._syncZx = zx;
-                        npc._syncZz = zz;
-                        npc._syncZLevel = level;
-                        npc._syncX = -1;
-                    }
-                    continue;
-                }
-            }
-
-            if (
-                npc.walkDir === -1 &&
-                npc.masks === 0 &&
-                npc.x === npc._syncX &&
-                npc.z === npc._syncZ &&
-                level === npc._syncLevel &&
-                !npc.tele &&
-                !npc.jump &&
-                npc.runDir === -1 &&
-                npc.hitmarkDamage === -1 &&
-                npc.hitmark2Damage === -1 &&
-                npc.animId === -1 &&
-                npc.spotanimId === -1 &&
-                npc.faceSquareX === -1 &&
-                npc.sayMessage === null &&
-                npc.type === npc._syncType &&
-                npc.isActive === npc._syncActive &&
-                npc.faceEntity === npc._syncFaceEntity &&
-                npc.faceAngleX === npc._syncAngleX &&
-                npc.faceAngleZ === npc._syncAngleZ
-            ) {
+        // 2. Sync all currently observed NPCs (covers ones that just moved outside every player's 5x5 box).
+        const observedIds = rsbuf.getObservedNpcIds();
+        for (let i = 0; i < observedIds.length; i++) {
+            const nid = observedIds[i];
+            if (observed[nid] <= 0) {
                 continue;
             }
-            npc._syncX = npc.x;
-            npc._syncZ = npc.z;
-            npc._syncLevel = level;
-            npc._syncZx = zx;
-            npc._syncZz = zz;
-            npc._syncZLevel = level;
-            npc._syncType = npc.type;
-            npc._syncActive = npc.isActive;
-            npc._syncFaceEntity = npc.faceEntity;
-            npc._syncAngleX = npc.faceAngleX;
-            npc._syncAngleZ = npc.faceAngleZ;
-
-            // facing (reorientEntity/reorient) runs in Npc.turn(), not here.
-            rsbuf.computeNpc(
-                npc.x,
-                level,
-                npc.z,
-                npc.nid,
-                npc.type,
-                npc.tele,
-                npc.jump,
-                npc.runDir,
-                npc.walkDir,
-                npc.isActive,
-                npc.masks,
-                npc.faceEntity,
-                npc.faceSquareX,
-                npc.faceSquareZ,
-                npc.faceAngleX,
-                npc.faceAngleZ,
-                npc.hitmarkDamage,
-                npc.hitmarkType,
-                npc.hitmark2Damage,
-                npc.hitmark2Type,
-                npc.levels[NpcStat.HITPOINTS],
-                npc.baseLevels[NpcStat.HITPOINTS],
-                npc.animId,
-                npc.animDelay,
-                npc.sayMessage,
-                npc.spotanimId,
-                npc.spotanimHeight,
-                npc.spotanimTime
-            );
+            const npc = this.npcs.get(nid);
+            if (npc) {
+                this.syncNpcInfo(npc, true);
+            }
         }
+
+        // 3. Evict any NPC that left every player's 5x5 view-zone box & observer set so rsbuf ZONE_MAP stays ghost-free.
+        const prevNear = this.prevNearNpcs;
+        for (let i = 0; i < prevNear.length; i++) {
+            const npc = prevNear[i];
+            const nid = npc.nid;
+            if (nid !== -1 && infoStamp[nid] !== stamp && (infoFlags[nid] & 1) !== 0) {
+                rsbuf.evictNpcZone(nid);
+                infoFlags[nid] &= ~1;
+                npc._syncX = -1;
+                npc._syncZx = -1;
+            }
+        }
+        this.prevNearNpcs = currNear;
+        this.currNearNpcs = prevNear;
+        prevNear.length = 0;
+
+        // 4. Sync masked or deactivated NPCs anywhere in the world (preserves permanent NpcRenderer lows),
+        // immediately evicting far unobserved ones from rsbuf ZONE_MAP.
+        const infoList = this.dirtyInfoNpcsA;
+        this.dirtyInfoNpcsA = this.dirtyInfoNpcsB;
+        this.dirtyInfoNpcsB = infoList;
+        for (let i = 0; i < infoList.length; i++) {
+            const npc = infoList[i];
+            const nid = npc.nid;
+            if (nid === -1) {
+                continue;
+            }
+            infoFlags[nid] &= ~2;
+            if (infoStamp[nid] === stamp) {
+                continue;
+            }
+            if (npc.masks !== 0 || (!npc.isActive && npc._syncActive)) {
+                this.syncNpcInfo(npc, false);
+                rsbuf.evictNpcZone(nid);
+                infoFlags[nid] &= ~1;
+                npc._syncX = -1;
+                npc._syncZx = -1;
+            }
+        }
+        infoList.length = 0;
     }
 
     // - map update
@@ -1673,37 +1773,32 @@ class World {
             }
         }
 
-        // - reset npcs
-        const npcCleanupCache = this.npcs.prepareActiveCache();
-        for (let i = 0; i < npcCleanupCache.length; i++) {
-            const npc = npcCleanupCache[i];
-            if (
-                npc.walkDir !== -1 ||
-                npc.lastTickX !== npc.x ||
-                npc.lastTickZ !== npc.z ||
-                npc.masks !== 0 ||
-                npc.tele ||
-                npc.jump ||
-                npc.runDir !== -1 ||
-                npc.stepsTaken !== 0 ||
-                npc.interacted ||
-                npc.apRangeCalled ||
-                npc.lastLevel !== npc.level ||
-                npc.target !== null ||
-                npc.faceEntity !== -1 ||
-                npc.animId !== -1 ||
-                npc.spotanimId !== -1 ||
-                npc.sayMessage !== null ||
-                npc.hitmarkDamage !== -1 ||
-                npc.hitmark2Damage !== -1 ||
-                npc.hitmarkSlot !== 0 ||
-                npc.faceSquareX !== -1 ||
-                npc.exactStartX !== -1 ||
-                npc.moveSpeed !== MoveSpeed.WALK
-            ) {
+        // - reset npcs (dirty list only; carry over active target/facing NPCs for next tick)
+        const cleanupList = this.dirtyCleanupNpcsA;
+        this.dirtyCleanupNpcsA = this.dirtyCleanupNpcsB;
+        this.dirtyCleanupNpcsB = cleanupList;
+        const cleanupFlags = this.npcCleanupFlags;
+        for (let i = 0; i < cleanupList.length; i++) {
+            const npc = cleanupList[i];
+            const nid = npc.nid;
+            if (nid === -1) {
+                continue;
+            }
+            const lvl = cleanupFlags[nid];
+            cleanupFlags[nid] = 0;
+            if (lvl === 1) {
+                npc.walkDir = -1;
+                npc.lastTickX = npc.x;
+                npc.lastTickZ = npc.z;
+                npc.stepsTaken = 0;
+            } else {
                 npc.resetEntity(false);
+                if (npc.target !== null || npc.faceEntity !== -1 || npc.masks !== 0) {
+                    this.markNpcCleanup(npc, 2);
+                }
             }
         }
+        cleanupList.length = 0;
 
         // - reset invs (world)
         for (const inv of this.invs) {
@@ -1882,6 +1977,8 @@ class World {
 
         npc.resetEntity(true);
         npc.playAnimation(-1, 0);
+        this.markNpcInfoDirty(npc);
+        this.markNpcCleanup(npc, 2);
 
         // Queue spawn trigger
         const type = NpcType.get(npc.type);
@@ -1904,6 +2001,8 @@ class World {
         const adjustedDuration = this.scaleByPlayerCount(duration);
         zone.leave(npc);
         npc.isActive = false;
+        this.markNpcInfoDirty(npc);
+        this.markNpcCleanup(npc, 2);
 
         switch (npc.blockWalk) {
             case BlockWalk.NPC:

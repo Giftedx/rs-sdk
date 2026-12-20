@@ -15,7 +15,7 @@ import Npc from '#/engine/entity/Npc.js';
 import { NpcMode } from '#/engine/entity/NpcMode.js';
 import Obj from '#/engine/entity/Obj.js';
 import Player from '#/engine/entity/Player.js';
-import { canTravel, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, ensureSquareCollision, findPath, findPathToEntity, findPathToLoc, isApproached, isZoneAllocated, moveSquareCollision, reachedEntity, reachedLoc, reachedObj, findNaivePath, step1x1NormalAndOcc } from '#/engine/GameMap.js';
+import { canTravel, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, ensureSquareCollision, findPath, findPathToEntity, findPathToLoc, isApproached, isZoneAllocated, moveSquareCollision, reachedEntity, reachedLoc, reachedObj, findNaivePath, step1x1NormalAndOcc, step1x1StrategyAndOcc, step2x2NormalAndOcc } from '#/engine/GameMap.js';
 import ServerTriggerType from '#/engine/script/ServerTriggerType.js';
 import World from '#/engine/World.js';
 import Environment from '#/util/Environment.js';
@@ -149,6 +149,9 @@ export default abstract class PathingEntity extends Entity {
                 this.runDir = this.validateAndAdvanceStep();
             }
         }
+        if (this instanceof Npc && (this.walkDir !== -1 || this.runDir !== -1)) {
+            World.markNpcCleanup(this, this.runDir !== -1 ? 2 : 1);
+        }
         return true;
     }
 
@@ -250,14 +253,19 @@ export default abstract class PathingEntity extends Entity {
             stepX = dx;
             stepZ = dz;
         } else if (dx !== 0 || dz !== 0) {
-            if (this.width === 1 && collisionStrategy === CollisionType.NORMAL && Environment.node.members && this.blockWalk !== BlockWalk.PLAYER) {
+            if (Environment.node.members && this.blockWalk !== BlockWalk.PLAYER && (this.width === 1 || (this.width === 2 && collisionStrategy === CollisionType.NORMAL))) {
                 const occMask =
                     this.blockWalk === BlockWalk.NPC
                         ? CollisionFlag.NPC_OCC
                         : this.blockWalk === BlockWalk.ALL
                             ? CollisionFlag.NPC_OCC | CollisionFlag.BLOCK_NPC_AND_PLAYERS
                             : 0;
-                const packed = step1x1NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask);
+                const packed =
+                    this.width === 1
+                        ? collisionStrategy === CollisionType.NORMAL
+                            ? step1x1NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask)
+                            : step1x1StrategyAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask, collisionStrategy)
+                        : step2x2NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask);
                 stepX = (packed & 3) - 1;
                 stepZ = (packed >> 2) - 1;
                 this.x = srcX + stepX;
@@ -349,6 +357,9 @@ export default abstract class PathingEntity extends Entity {
         this.teleport(x, z, level);
         this.moveSpeed = MoveSpeed.INSTANT;
         this.jump = true;
+        if (this instanceof Npc) {
+            World.markNpcCleanup(this, 2);
+        }
     }
 
     teleport(x: number, z: number, level: number): void {
@@ -383,6 +394,9 @@ export default abstract class PathingEntity extends Entity {
             this.moveSpeed = MoveSpeed.INSTANT;
             this.jump = true;
         }
+        if (this instanceof Npc) {
+            World.markNpcCleanup(this, 2);
+        }
     }
 
     /**
@@ -414,6 +428,10 @@ export default abstract class PathingEntity extends Entity {
             this.faceSquareX = fineX;
             this.faceSquareZ = fineZ;
             this.masks |= this.coordmask;
+            if (this instanceof Npc) {
+                World.markNpcInfoDirty(this);
+                World.markNpcCleanup(this, 2);
+            }
         }
     }
 
@@ -584,6 +602,10 @@ export default abstract class PathingEntity extends Entity {
             if (oldEntity !== -1) {
                 this.faceEntity = -1;
                 this.masks |= this.entitymask;
+                if (this instanceof Npc) {
+                    World.markNpcInfoDirty(this);
+                    World.markNpcCleanup(this, 2);
+                }
             }
             return;
         }
@@ -602,6 +624,10 @@ export default abstract class PathingEntity extends Entity {
         }
         if (this.faceEntity !== oldEntity) {
             this.masks |= this.entitymask;
+            if (this instanceof Npc) {
+                World.markNpcInfoDirty(this);
+                World.markNpcCleanup(this, 2);
+            }
         }
     }
 
@@ -629,6 +655,9 @@ export default abstract class PathingEntity extends Entity {
         if (target instanceof NonPathingEntity) {
             this.targetX = CoordGrid.fine(target.x, target.width);
             this.targetZ = CoordGrid.fine(target.z, target.length);
+        }
+        if (this instanceof Npc) {
+            World.markNpcCleanup(this, 2);
         }
 
         return true;

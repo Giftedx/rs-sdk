@@ -220,16 +220,22 @@ export function computeNpc(
     }
 
     const packed = ((z & 0x3fff) | ((x & 0x3fff) << 14) | ((y & 0x3) << 28)) >>> 0;
-    const oldPacked = npc.coord.packed;
-    if (packed !== oldPacked) {
-        const oldX = (oldPacked >>> 14) & 0x3fff;
-        const oldY = (oldPacked >>> 28) & 0x3;
-        const oldZ = oldPacked & 0x3fff;
-        if ((x >> 3) !== (oldX >> 3) || (z >> 3) !== (oldZ >> 3) || y !== oldY) {
-            ZONE_MAP.zone(oldX, oldY, oldZ).removeNpc(nid);
-            ZONE_MAP.zone(x, y, z).addNpc(nid);
-        }
+    if (!npc.inZone) {
+        ZONE_MAP.zone(x, y, z).addNpc(nid);
+        npc.inZone = true;
         npc.coord.packed = packed;
+    } else {
+        const oldPacked = npc.coord.packed;
+        if (packed !== oldPacked) {
+            const oldX = (oldPacked >>> 14) & 0x3fff;
+            const oldY = (oldPacked >>> 28) & 0x3;
+            const oldZ = oldPacked & 0x3fff;
+            if ((x >> 3) !== (oldX >> 3) || (z >> 3) !== (oldZ >> 3) || y !== oldY) {
+                ZONE_MAP.zone(oldX, oldY, oldZ).removeNpc(nid);
+                ZONE_MAP.zone(x, y, z).addNpc(nid);
+            }
+            npc.coord.packed = packed;
+        }
     }
 
     npc.ntype = ntype;
@@ -288,6 +294,12 @@ export function moveNpcZone(nid: number, x: number, y: number, z: number): void 
         return;
     }
     const packed = ((z & 0x3fff) | ((x & 0x3fff) << 14) | ((y & 0x3) << 28)) >>> 0;
+    if (!npc.inZone) {
+        ZONE_MAP.zone(x, y, z).addNpc(nid);
+        npc.inZone = true;
+        npc.coord.packed = packed;
+        return;
+    }
     const oldPacked = npc.coord.packed;
     if (packed !== oldPacked) {
         const oldX = (oldPacked >>> 14) & 0x3fff;
@@ -299,6 +311,19 @@ export function moveNpcZone(nid: number, x: number, y: number, z: number): void 
         }
         npc.coord.packed = packed;
     }
+}
+
+export function evictNpcZone(nid: number): void {
+    if (nid === -1) {
+        return;
+    }
+    const npc = NPCS[nid];
+    if (!npc || !npc.inZone) {
+        return;
+    }
+    const oldPacked = npc.coord.packed;
+    ZONE_MAP.zone((oldPacked >>> 14) & 0x3fff, (oldPacked >>> 28) & 0x3, oldPacked & 0x3fff).removeNpc(nid);
+    npc.inZone = false;
 }
 
 export function npcInfo(pos: number, pid: number, dx: number, dz: number, rebuild: boolean): Uint8Array {
@@ -329,8 +354,9 @@ export function removeNpc(nid: number): void {
 
     clearObservedNpc(nid);
     const npc = NPCS[nid];
-    if (npc) {
+    if (npc && npc.inZone) {
         ZONE_MAP.zone(npc.coord.x(), npc.coord.y(), npc.coord.z()).removeNpc(nid);
+        npc.inZone = false;
     }
     NPC_RENDERER.removePermanent(nid);
     NPCS[nid] = null;

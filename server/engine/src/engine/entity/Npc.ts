@@ -39,6 +39,69 @@ import { simAction, simActionOn } from '#/simseed.js';
 import LinkList from '#/datastruct/LinkList.js';
 import { printError } from '#/util/Logger.js';
 
+const NPC_MODE_TRIGGER: Partial<Record<NpcMode, ServerTriggerType>> = {
+    [NpcMode.OPPLAYER1]: ServerTriggerType.AI_OPPLAYER1,
+    [NpcMode.OPPLAYER2]: ServerTriggerType.AI_OPPLAYER2,
+    [NpcMode.OPPLAYER3]: ServerTriggerType.AI_OPPLAYER3,
+    [NpcMode.OPPLAYER4]: ServerTriggerType.AI_OPPLAYER4,
+    [NpcMode.OPPLAYER5]: ServerTriggerType.AI_OPPLAYER5,
+    [NpcMode.APPLAYER1]: ServerTriggerType.AI_APPLAYER1,
+    [NpcMode.APPLAYER2]: ServerTriggerType.AI_APPLAYER2,
+    [NpcMode.APPLAYER3]: ServerTriggerType.AI_APPLAYER3,
+    [NpcMode.APPLAYER4]: ServerTriggerType.AI_APPLAYER4,
+    [NpcMode.APPLAYER5]: ServerTriggerType.AI_APPLAYER5,
+    [NpcMode.OPLOC1]: ServerTriggerType.AI_OPLOC1,
+    [NpcMode.OPLOC2]: ServerTriggerType.AI_OPLOC2,
+    [NpcMode.OPLOC3]: ServerTriggerType.AI_OPLOC3,
+    [NpcMode.OPLOC4]: ServerTriggerType.AI_OPLOC4,
+    [NpcMode.OPLOC5]: ServerTriggerType.AI_OPLOC5,
+    [NpcMode.APLOC1]: ServerTriggerType.AI_APLOC1,
+    [NpcMode.APLOC2]: ServerTriggerType.AI_APLOC2,
+    [NpcMode.APLOC3]: ServerTriggerType.AI_APLOC3,
+    [NpcMode.APLOC4]: ServerTriggerType.AI_APLOC4,
+    [NpcMode.APLOC5]: ServerTriggerType.AI_APLOC5,
+    [NpcMode.OPOBJ1]: ServerTriggerType.AI_OPOBJ1,
+    [NpcMode.OPOBJ2]: ServerTriggerType.AI_OPOBJ2,
+    [NpcMode.OPOBJ3]: ServerTriggerType.AI_OPOBJ3,
+    [NpcMode.OPOBJ4]: ServerTriggerType.AI_OPOBJ4,
+    [NpcMode.OPOBJ5]: ServerTriggerType.AI_OPOBJ5,
+    [NpcMode.APOBJ1]: ServerTriggerType.AI_APOBJ1,
+    [NpcMode.APOBJ2]: ServerTriggerType.AI_APOBJ2,
+    [NpcMode.APOBJ3]: ServerTriggerType.AI_APOBJ3,
+    [NpcMode.APOBJ4]: ServerTriggerType.AI_APOBJ4,
+    [NpcMode.APOBJ5]: ServerTriggerType.AI_APOBJ5,
+    [NpcMode.OPNPC1]: ServerTriggerType.AI_OPNPC1,
+    [NpcMode.OPNPC2]: ServerTriggerType.AI_OPNPC2,
+    [NpcMode.OPNPC3]: ServerTriggerType.AI_OPNPC3,
+    [NpcMode.OPNPC4]: ServerTriggerType.AI_OPNPC4,
+    [NpcMode.OPNPC5]: ServerTriggerType.AI_OPNPC5,
+    [NpcMode.APNPC1]: ServerTriggerType.AI_APNPC1,
+    [NpcMode.APNPC2]: ServerTriggerType.AI_APNPC2,
+    [NpcMode.APNPC3]: ServerTriggerType.AI_APNPC3,
+    [NpcMode.APNPC4]: ServerTriggerType.AI_APNPC4,
+    [NpcMode.APNPC5]: ServerTriggerType.AI_APNPC5,
+    [NpcMode.QUEUE1]: ServerTriggerType.AI_QUEUE1,
+    [NpcMode.QUEUE2]: ServerTriggerType.AI_QUEUE2,
+    [NpcMode.QUEUE3]: ServerTriggerType.AI_QUEUE3,
+    [NpcMode.QUEUE4]: ServerTriggerType.AI_QUEUE4,
+    [NpcMode.QUEUE5]: ServerTriggerType.AI_QUEUE5,
+    [NpcMode.QUEUE6]: ServerTriggerType.AI_QUEUE6,
+    [NpcMode.QUEUE7]: ServerTriggerType.AI_QUEUE7,
+    [NpcMode.QUEUE8]: ServerTriggerType.AI_QUEUE8,
+    [NpcMode.QUEUE9]: ServerTriggerType.AI_QUEUE9,
+    [NpcMode.QUEUE10]: ServerTriggerType.AI_QUEUE10,
+    [NpcMode.QUEUE11]: ServerTriggerType.AI_QUEUE11,
+    [NpcMode.QUEUE12]: ServerTriggerType.AI_QUEUE12,
+    [NpcMode.QUEUE13]: ServerTriggerType.AI_QUEUE13,
+    [NpcMode.QUEUE14]: ServerTriggerType.AI_QUEUE14,
+    [NpcMode.QUEUE15]: ServerTriggerType.AI_QUEUE15,
+    [NpcMode.QUEUE16]: ServerTriggerType.AI_QUEUE16,
+    [NpcMode.QUEUE17]: ServerTriggerType.AI_QUEUE17,
+    [NpcMode.QUEUE18]: ServerTriggerType.AI_QUEUE18,
+    [NpcMode.QUEUE19]: ServerTriggerType.AI_QUEUE19,
+    [NpcMode.QUEUE20]: ServerTriggerType.AI_QUEUE20
+};
+
 export default class Npc extends PathingEntity {
     // constructor properties
     nid: number;
@@ -208,10 +271,10 @@ export default class Npc extends PathingEntity {
             huntIsPlayer = this.cachedHuntIsPlayer;
         }
 
-        // Fast-path for active, undelayed NPCs in WANDER or NONE mode without timers, queues, scripts,
+        // Fast-path for active, undelayed NPCs in WANDER or NONE mode without firing timers, queues, scripts,
         // non-player hunt modes, walktriggers, or active targets/facing.
-        // Preserves exact lifecycleTick decrement, huntClock increment, regenClock, Math.random() draw order,
-        // movement, stuckCounter teleport, and validateDistanceWalked behavior.
+        // Preserves exact lifecycleTick decrement, huntClock increment, regenClock, timerClock, Math.random()
+        // draw order, movement, stuckCounter teleport, and validateDistanceWalked behavior.
         if (
             this.isActive &&
             !this.delayed &&
@@ -219,13 +282,17 @@ export default class Npc extends PathingEntity {
             this.lifecycleTick < 0 &&
             (this.huntMode === -1 || huntIsPlayer) &&
             this.huntTarget === null &&
-            this.timerInterval <= 0 &&
+            (this.timerInterval <= 0 || this.timerClock + 1 < this.timerInterval) &&
             this.queue.isEmpty() &&
             this.target === null &&
             this.faceEntity === -1 &&
             this.targetX === -1 &&
             this.walktrigger === -1 &&
             this.moveSpeed === MoveSpeed.WALK &&
+            this.walkDir === -1 &&
+            !this.tele &&
+            this.lastTickX === this.x &&
+            this.lastTickZ === this.z &&
             (this.targetOp === NpcMode.WANDER || this.targetOp === NpcMode.NONE)
         ) {
             this.lifecycleTick--;
@@ -236,6 +303,9 @@ export default class Npc extends PathingEntity {
                 this.regenClock--;
                 this.processRegen();
             }
+            if (this.timerInterval > 0) {
+                this.timerClock++;
+            }
             if (this.targetOp === NpcMode.WANDER) {
                 const type = this.getType();
                 if (type.moverestrict !== MoveRestrict.NOMOVE) {
@@ -244,38 +314,33 @@ export default class Npc extends PathingEntity {
                     }
                     if (this.waypointIndex !== -1) {
                         this.processMovement();
-                    }
-                    if (this.lastTickX !== this.x || this.lastTickZ !== this.z) {
-                        this.lastMovement = World.currentTick + 1;
-                        this.stuckCounter = 0;
+                        if (this.lastTickX !== this.x || this.lastTickZ !== this.z) {
+                            this.lastMovement = World.currentTick + 1;
+                            this.stuckCounter = 0;
+                        }
                     }
                 }
                 if (this.stuckCounter++ > 500) {
                     if (this.x !== this.startX || this.z !== this.startZ || this.level !== this.startLevel) {
                         this.teleport(this.startX, this.startZ, this.startLevel);
+                        this.validateDistanceWalked();
                     }
                     this.stuckCounter = 0;
                 }
-                if (this.x !== this.lastTickX || this.z !== this.lastTickZ) {
-                    this.validateDistanceWalked();
-                }
-            } else if (this.waypointIndex !== -1 || this.lastTickX !== this.x || this.lastTickZ !== this.z) {
+            } else if (this.waypointIndex !== -1) {
                 const type = this.getType();
                 if (type.moverestrict !== MoveRestrict.NOMOVE) {
-                    if (this.waypointIndex !== -1) {
-                        this.processMovement();
-                    }
+                    this.processMovement();
                     if (this.lastTickX !== this.x || this.lastTickZ !== this.z) {
                         this.lastMovement = World.currentTick + 1;
                         this.stuckCounter = 0;
                     }
                 }
-                if (this.x !== this.lastTickX || this.z !== this.lastTickZ) {
-                    this.validateDistanceWalked();
-                }
             }
             return;
         }
+
+        World.markNpcCleanup(this, 2);
 
         // Continue npc_delay'd script
         if (this.isActive) {
@@ -364,6 +429,9 @@ export default class Npc extends PathingEntity {
     }
 
     cleanup(): void {
+        if (this.nid !== -1) {
+            World.clearNpcTracking(this.nid);
+        }
         this.nid = -1;
         this.uid = -1;
         this.activeScript = null;
@@ -503,6 +571,8 @@ export default class Npc extends PathingEntity {
             this.huntClock = 0;
             this.huntTarget = null;
             this.tele = true;
+            World.markNpcInfoDirty(this);
+            World.markNpcCleanup(this, 2);
         } else {
             super.resetPathingEntity();
         }
@@ -608,6 +678,8 @@ export default class Npc extends PathingEntity {
         this.type = type;
         this.masks |= NpcInfoProt.CHANGE_TYPE;
         this.uid = (type << 16) | this.nid;
+        World.markNpcInfoDirty(this);
+        World.markNpcCleanup(this, 2);
         this.resetOnRevert = reset;
 
         const npcType = NpcType.get(type);
@@ -637,6 +709,8 @@ export default class Npc extends PathingEntity {
             this.animId = anim;
             this.animDelay = delay;
             this.masks |= NpcInfoProt.ANIM;
+            World.markNpcInfoDirty(this);
+            World.markNpcCleanup(this, 2);
         }
     }
 
@@ -645,6 +719,8 @@ export default class Npc extends PathingEntity {
         this.spotanimHeight = height;
         this.spotanimTime = delay;
         this.masks |= NpcInfoProt.SPOT_ANIM;
+        World.markNpcInfoDirty(this);
+        World.markNpcCleanup(this, 2);
     }
 
     applyDamage(damage: number, type: number) {
@@ -666,6 +742,8 @@ export default class Npc extends PathingEntity {
             this.masks |= NpcInfoProt.DAMAGE;
         }
         this.hitmarkSlot++;
+        World.markNpcInfoDirty(this);
+        World.markNpcCleanup(this, 2);
     }
 
     say(text: string) {
@@ -675,6 +753,8 @@ export default class Npc extends PathingEntity {
 
         this.sayMessage = text;
         this.masks |= NpcInfoProt.SAY;
+        World.markNpcInfoDirty(this);
+        World.markNpcCleanup(this, 2);
     }
 
     faceSquare(x: number, z: number) {
@@ -1243,70 +1323,7 @@ export default class Npc extends PathingEntity {
     }
 
     private getTriggerForMode(mode: NpcMode | ServerTriggerType): ServerTriggerType | null {
-        const map: Partial<Record<NpcMode, ServerTriggerType>> = {
-            [NpcMode.OPPLAYER1]: ServerTriggerType.AI_OPPLAYER1,
-            [NpcMode.OPPLAYER2]: ServerTriggerType.AI_OPPLAYER2,
-            [NpcMode.OPPLAYER3]: ServerTriggerType.AI_OPPLAYER3,
-            [NpcMode.OPPLAYER4]: ServerTriggerType.AI_OPPLAYER4,
-            [NpcMode.OPPLAYER5]: ServerTriggerType.AI_OPPLAYER5,
-            [NpcMode.APPLAYER1]: ServerTriggerType.AI_APPLAYER1,
-            [NpcMode.APPLAYER2]: ServerTriggerType.AI_APPLAYER2,
-            [NpcMode.APPLAYER3]: ServerTriggerType.AI_APPLAYER3,
-            [NpcMode.APPLAYER4]: ServerTriggerType.AI_APPLAYER4,
-            [NpcMode.APPLAYER5]: ServerTriggerType.AI_APPLAYER5,
-            [NpcMode.OPLOC1]: ServerTriggerType.AI_OPLOC1,
-            [NpcMode.OPLOC2]: ServerTriggerType.AI_OPLOC2,
-            [NpcMode.OPLOC3]: ServerTriggerType.AI_OPLOC3,
-            [NpcMode.OPLOC4]: ServerTriggerType.AI_OPLOC4,
-            [NpcMode.OPLOC5]: ServerTriggerType.AI_OPLOC5,
-            [NpcMode.APLOC1]: ServerTriggerType.AI_APLOC1,
-            [NpcMode.APLOC2]: ServerTriggerType.AI_APLOC2,
-            [NpcMode.APLOC3]: ServerTriggerType.AI_APLOC3,
-            [NpcMode.APLOC4]: ServerTriggerType.AI_APLOC4,
-            [NpcMode.APLOC5]: ServerTriggerType.AI_APLOC5,
-            [NpcMode.OPOBJ1]: ServerTriggerType.AI_OPOBJ1,
-            [NpcMode.OPOBJ2]: ServerTriggerType.AI_OPOBJ2,
-            [NpcMode.OPOBJ3]: ServerTriggerType.AI_OPOBJ3,
-            [NpcMode.OPOBJ4]: ServerTriggerType.AI_OPOBJ4,
-            [NpcMode.OPOBJ5]: ServerTriggerType.AI_OPOBJ5,
-            [NpcMode.APOBJ1]: ServerTriggerType.AI_APOBJ1,
-            [NpcMode.APOBJ2]: ServerTriggerType.AI_APOBJ2,
-            [NpcMode.APOBJ3]: ServerTriggerType.AI_APOBJ3,
-            [NpcMode.APOBJ4]: ServerTriggerType.AI_APOBJ4,
-            [NpcMode.APOBJ5]: ServerTriggerType.AI_APOBJ5,
-            [NpcMode.OPNPC1]: ServerTriggerType.AI_OPNPC1,
-            [NpcMode.OPNPC2]: ServerTriggerType.AI_OPNPC2,
-            [NpcMode.OPNPC3]: ServerTriggerType.AI_OPNPC3,
-            [NpcMode.OPNPC4]: ServerTriggerType.AI_OPNPC4,
-            [NpcMode.OPNPC5]: ServerTriggerType.AI_OPNPC5,
-            [NpcMode.APNPC1]: ServerTriggerType.AI_APNPC1,
-            [NpcMode.APNPC2]: ServerTriggerType.AI_APNPC2,
-            [NpcMode.APNPC3]: ServerTriggerType.AI_APNPC3,
-            [NpcMode.APNPC4]: ServerTriggerType.AI_APNPC4,
-            [NpcMode.APNPC5]: ServerTriggerType.AI_APNPC5,
-            [NpcMode.QUEUE1]: ServerTriggerType.AI_QUEUE1,
-            [NpcMode.QUEUE2]: ServerTriggerType.AI_QUEUE2,
-            [NpcMode.QUEUE3]: ServerTriggerType.AI_QUEUE3,
-            [NpcMode.QUEUE4]: ServerTriggerType.AI_QUEUE4,
-            [NpcMode.QUEUE5]: ServerTriggerType.AI_QUEUE5,
-            [NpcMode.QUEUE6]: ServerTriggerType.AI_QUEUE6,
-            [NpcMode.QUEUE7]: ServerTriggerType.AI_QUEUE7,
-            [NpcMode.QUEUE8]: ServerTriggerType.AI_QUEUE8,
-            [NpcMode.QUEUE9]: ServerTriggerType.AI_QUEUE9,
-            [NpcMode.QUEUE10]: ServerTriggerType.AI_QUEUE10,
-            [NpcMode.QUEUE11]: ServerTriggerType.AI_QUEUE11,
-            [NpcMode.QUEUE12]: ServerTriggerType.AI_QUEUE12,
-            [NpcMode.QUEUE13]: ServerTriggerType.AI_QUEUE13,
-            [NpcMode.QUEUE14]: ServerTriggerType.AI_QUEUE14,
-            [NpcMode.QUEUE15]: ServerTriggerType.AI_QUEUE15,
-            [NpcMode.QUEUE16]: ServerTriggerType.AI_QUEUE16,
-            [NpcMode.QUEUE17]: ServerTriggerType.AI_QUEUE17,
-            [NpcMode.QUEUE18]: ServerTriggerType.AI_QUEUE18,
-            [NpcMode.QUEUE19]: ServerTriggerType.AI_QUEUE19,
-            [NpcMode.QUEUE20]: ServerTriggerType.AI_QUEUE20
-        };
-
-        return map[mode as NpcMode] ?? null;
+        return NPC_MODE_TRIGGER[mode as NpcMode] ?? null;
     }
 
     private checkApTrigger(): boolean {
@@ -1335,6 +1352,8 @@ export default class Npc extends PathingEntity {
             this.type = this.baseType;
             this.masks |= NpcInfoProt.CHANGE_TYPE;
             this.uid = (this.type << 16) | this.nid;
+            World.markNpcInfoDirty(this);
+            World.markNpcCleanup(this, 2);
         }
     }
 }

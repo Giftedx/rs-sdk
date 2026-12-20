@@ -27,6 +27,7 @@ export class Npc {
     graphicDelay = -1;
     observers = 0;
     dirty = false;
+    inZone = false;
 
     constructor(
         readonly nid: number,
