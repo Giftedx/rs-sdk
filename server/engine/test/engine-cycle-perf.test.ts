@@ -782,6 +782,16 @@ test('ScriptRunner inlined opcodes, ScriptState pooling, World.hasPlayerNear/HUN
         throw new Error(result.stdout.toString() + result.stderr.toString());
     }
     expect(result.exitCode).toBe(0);
+    const nearResult = Bun.spawnSync([process.execPath, 'test', join(import.meta.dir, 'fixtures/engine-script-perf.ts')], {
+        cwd: join(import.meta.dir, '..'),
+        env: { ...process.env, SIM_LOCKSTEP: '1', SIM_NPC_NEAR: '16' },
+        stdout: 'pipe',
+        stderr: 'pipe'
+    });
+    if (nearResult.exitCode !== 0) {
+        throw new Error(nearResult.stdout.toString() + nearResult.stderr.toString());
+    }
+    expect(nearResult.exitCode).toBe(0);
 }, 15000);
 
 

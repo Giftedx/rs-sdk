@@ -378,6 +378,7 @@ class World {
     promoteNpcFast(npc: Npc, huntIsPlayer: boolean, type: NpcType): void {
         const nid = npc.nid;
         if (
+            SIM_NPC_NEAR > 0 ||
             nid < 0 ||
             nid >= World.NPCS ||
             npc.waypointIndex > 0 ||
@@ -1462,9 +1463,21 @@ class World {
                         simRandState[1] = randDraws >>> 0;
                     }
                     this.handleSoaStuckDue(cache[i], nid, o, meta, currentTick);
+                    if (collisionFlags.layoutVersion !== this.soaZoneLayoutVersion) {
+                        soaZone.fill(undefined);
+                        this.soaZoneLayoutVersion = collisionFlags.layoutVersion;
+                    }
                     if (fastRand) {
                         randA = simRandState[0] | 0;
                         randDraws = simRandState[1] | 0;
+                    }
+                    if (npcs.getActiveVersion() !== v) {
+                        if (fastRand) {
+                            simRandState[0] = randA >>> 0;
+                            simRandState[1] = randDraws >>> 0;
+                        }
+                        this.processRemainingNpcs(npcs, nid + 1, null);
+                        return;
                     }
                 }
                 continue;
@@ -1566,6 +1579,7 @@ class World {
             ? (dx < 0 ? lx - 1 : lx) >= 0 && (dx > 0 ? lx + 2 : lx + 1) <= 7 && (dz < 0 ? lz - 1 : lz) >= 0 && (dz > 0 ? lz + 2 : lz + 1) <= 7
             : (((lx + dx) | (lz + dz)) & ~7) === 0;
 
+        const epBefore = interior ? (collisionFlags.zoneEpochs[epSlot] | 0) : 0;
         let packed: number;
         if (interior && !nonNormal) {
             let zone = soaZone[nid];
@@ -1634,9 +1648,9 @@ class World {
             npc.lastMovement = currentTick + 1;
             this.npcCleanupFlags[nid] = 1;
             this.dirtyCleanupNpcsA.push(npc);
-        } else if (interior) {
+        } else if (interior && (collisionFlags.zoneEpochs[epSlot] | 0) === epBefore) {
             soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | (dirCode << 8) | World.FAST_LAST_STEP_EQ_POS;
-            soa[o + 3] = collisionFlags.zoneEpochs[epSlot] | 0;
+            soa[o + 3] = epBefore;
         } else {
             soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | World.FAST_LAST_STEP_EQ_POS;
         }

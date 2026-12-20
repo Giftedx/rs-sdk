@@ -220,6 +220,34 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
 
     try {
         World.addNpc(npc, -1, true);
+        if (process.env.SIM_LOCKSTEP === '1' && Number(process.env.SIM_NPC_NEAR) > 0) {
+            // With SIM_NPC_NEAR>0, proximity filtering can skip turns, so promoteNpcFast must be disabled
+            // to avoid advancing lazy clocks over skipped ticks.
+            const origRandNear = Math.random;
+            Math.random = () => 0.99;
+            try {
+                World.currentTick = 100;
+                w.npcProcessCursor = -1;
+                npc.turn();
+                w.processCleanup();
+                World.currentTick = 101;
+                w.npcProcessCursor = -1;
+                npc.turn();
+                expect(World.isNpcFastPromoted(nid)).toBe(false);
+                const stuckAt101 = npc.stuckCounter;
+                const lcAt101 = npc.lifecycleTick;
+                // Skip 505 ticks with no turns, then run one turn on tick 606 -> clocks must advance by 1, not 505.
+                World.currentTick = 606;
+                w.npcProcessCursor = -1;
+                npc.turn();
+                expect(World.isNpcFastPromoted(nid)).toBe(false);
+                expect(npc.stuckCounter).toBe(stuckAt101 + 1);
+                expect(npc.lifecycleTick).toBe(lcAt101 - 1);
+            } finally {
+                Math.random = origRandNear;
+            }
+            return;
+        }
         // Settle initial tele=true spawn tick via processNpcs + processCleanup.
         World.currentTick = 100;
         w.npcProcessCursor = -1;
@@ -304,6 +332,52 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             npc.setLifeCycle(12);
             expect(World.isNpcFastPromoted(nid)).toBe(false);
             expect(npc.lifecycleTick).toBe(12);
+
+            // Unallocated interior zone: when step*AndOcc allocates the zone and returns 5 (blocked on
+            // unallocated zone), stuck-epoch must NOT cache the post-alloc epoch and freeze the NPC on tick +1.
+            npc.lifecycleTick = -1;
+            npc.timerClock = 0;
+            npc.regenClock = 0;
+            npc.x = sx;
+            npc.z = sz;
+            npc.lastTickX = sx;
+            npc.lastTickZ = sz;
+            npc.lastStepX = sx;
+            npc.lastStepZ = sz;
+            npc.startX = sx;
+            npc.startZ = sz;
+            npc.clearWaypoints();
+            World.currentTick = 107;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+
+            // Deallocate the NPC's interior zone while promoted, then trigger a 1-tile east wander step via SoA.
+            collisionFlags.deallocateIfPresent(sx, sz, 0);
+            expect(collisionFlags.isZoneAllocated(sx, sz, 0)).toBe(false);
+            let randCalls = 0;
+            Math.random = () => {
+                // First tick: <0.125 triggers wander; dx=+1 (0.5 + 1/(2*range)), dz=0 (0.5); next ticks: 0.99 (no wander).
+                const c = randCalls++;
+                if (c === 0) return 0.01;
+                if (c === 1) return 1.0; // destX = startX + range (> sx, interior if clamped; use sx=3220, range>=1)
+                if (c === 2) return 0.5; // destZ = startZ
+                return 0.99;
+            };
+            World.currentTick = 108;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            // Tick 108 allocated the zone and stayed at sx; tick 109 MUST move east off sx (not stay frozen!).
+            expect(collisionFlags.isZoneAllocated(sx, sz, 0)).toBe(true);
+            expect(npc.x).toBe(sx);
+
+            World.currentTick = 109;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(npc.x).toBe(sx + 1);
         } finally {
             Math.random = origRand;
         }
