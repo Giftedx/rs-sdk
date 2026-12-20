@@ -378,6 +378,30 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             w.processNpcs();
             w.processCleanup();
             expect(npc.x).toBe(sx + 1);
+
+            // NONE inherits WANDER's counter until its first successful step, even if blocked at promotion.
+            npc.clearInteraction();
+            expect(npc.targetOp).toBe(NpcMode.NONE);
+            expect(npc.stuckCounter).toBe(1);
+            npc.queueWaypoint(sx + 2, sz);
+            collisionFlags.add(sx + 2, sz, 0, CollisionFlag.LOC);
+            World.currentTick = 110;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+            expect(npc.x).toBe(sx + 1);
+            expect(npc.stuckCounter).toBe(1);
+
+            collisionFlags.remove(sx + 2, sz, 0, CollisionFlag.LOC);
+            World.currentTick = 111;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+            expect(npc.x).toBe(sx + 2);
+            World.demoteNpcFast(npc);
+            expect(npc.stuckCounter).toBe(0);
         } finally {
             Math.random = origRand;
         }
