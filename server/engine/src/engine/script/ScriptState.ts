@@ -22,6 +22,9 @@ export interface DebugStackFrame {
     pc: number;
 }
 
+const EMPTY_DB_QUERY: number[] = [];
+const EMPTY_SPLIT_PAGES: string[][] = [];
+
 export default class ScriptState {
     static readonly ABORTED = -1;
     static readonly RUNNING = 0;
@@ -108,7 +111,7 @@ export default class ScriptState {
     /**
      * Used for string splitting operations with split_init and related commands.
      */
-    splitPages: string[][] = [];
+    splitPages: string[][] = EMPTY_SPLIT_PAGES;
     splitMesanim: number = -1;
 
     /**
@@ -117,7 +120,12 @@ export default class ScriptState {
     dbTable: DbTableType | null = null;
     dbColumn: number = -1;
     dbRow: number = -1;
-    dbRowQuery: number[] = [];
+    dbRowQuery: number[] = EMPTY_DB_QUERY;
+
+    /**
+     * Guard against accidental double-release into ScriptRunner.STATE_POOL.
+     */
+    pooled: boolean = false;
 
     /**
      * Used for debug commands
@@ -149,6 +157,7 @@ export default class ScriptState {
     }
 
     reset(script: ScriptFile, args: ScriptArgument[] | null = null): void {
+        this.pooled = false;
         this.script = script;
         this.trigger = script.info.lookupKey & 0xff;
         this.execution = ScriptState.RUNNING;
@@ -177,12 +186,12 @@ export default class ScriptState {
         this._activeLoc2 = null;
         this._activeObj = null;
         this._activeObj2 = null;
-        this.splitPages.length = 0;
+        this.splitPages = EMPTY_SPLIT_PAGES;
         this.splitMesanim = -1;
         this.dbTable = null;
         this.dbColumn = -1;
         this.dbRow = -1;
-        this.dbRowQuery.length = 0;
+        this.dbRowQuery = EMPTY_DB_QUERY;
         this.timespent = 0;
         this.playerIterator = null;
         this.npcIterator = null;
@@ -218,7 +227,8 @@ export default class ScriptState {
         this.locIterator = null;
         this.objIterator = null;
         this.dbTable = null;
-        this.splitPages.length = 0;
+        this.dbRowQuery = EMPTY_DB_QUERY;
+        this.splitPages = EMPTY_SPLIT_PAGES;
         if (this.maxFp > 0) {
             for (let i = 0; i < this.maxFp; i++) {
                 const f = this.frames[i];

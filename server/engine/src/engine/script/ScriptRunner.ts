@@ -77,9 +77,11 @@ export default class ScriptRunner {
 
     static release(state: ScriptState): void {
         if (
+            !state.pooled &&
             ScriptRunner.STATE_POOL.length < ScriptRunner.MAX_POOL_SIZE &&
             (state.execution === ScriptState.FINISHED || state.execution === ScriptState.ABORTED)
         ) {
+            state.pooled = true;
             state.clearRefsForPool();
             ScriptRunner.STATE_POOL.push(state);
         }

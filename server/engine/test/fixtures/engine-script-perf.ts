@@ -62,15 +62,30 @@ test('ScriptRunner inlined opcodes and ScriptState pooling preserve arithmetic, 
     expect(ScriptRunner.execute(s1)).toBe(ScriptState.FINISHED);
     expect(s1.popInt()).toBe(55);
     expect(s1.isp).toBe(0);
+    // Simulate DbOps.db_find aliasing a shared static DbTableIndex.rows array: release + reset must NOT mutate it!
+    const sharedDbRows = [101, 202, 303];
+    s1.dbRowQuery = sharedDbRows;
+    ScriptRunner.release(s1);
+    expect(sharedDbRows).toEqual([101, 202, 303]);
+    expect(s1.dbRowQuery).not.toBe(sharedDbRows);
+    expect(s1.dbRowQuery.length).toBe(0);
+
+    // Double-release must be ignored so two init() calls never alias the same ScriptState.
     ScriptRunner.release(s1);
 
-    // Re-acquiring from pool must reuse s1 cleanly with zero stale locals/stack/opcount.
+    // Re-acquiring from pool must reuse s1 cleanly with zero stale locals/stack/opcount and still not mutate sharedDbRows.
     const s2 = ScriptRunner.init(loopScript);
     expect(s2).toBe(s1);
+    expect(sharedDbRows).toEqual([101, 202, 303]);
     expect(s2.opcount).toBe(0);
+    const sOther = ScriptRunner.init(loopScript);
+    expect(sOther).not.toBe(s2);
     expect(ScriptRunner.execute(s2)).toBe(ScriptState.FINISHED);
     expect(s2.popInt()).toBe(55);
+    expect(ScriptRunner.execute(sOther)).toBe(ScriptState.FINISHED);
+    expect(sOther.popInt()).toBe(55);
     ScriptRunner.release(s2);
+    ScriptRunner.release(sOther);
 
     // Suspended state must NOT be pooled by release().
     const sSusp = ScriptRunner.init(loopScript);
