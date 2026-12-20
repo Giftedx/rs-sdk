@@ -118,6 +118,7 @@ const NpcOps: CommandHandlers = {
     },
 
     [ScriptOpcode.NPC_DELAY]: state => {
+        World.demoteNpcFast(state.activeNpc);
         state.activeNpc.delayed = true;
         state.activeNpc.delayedUntil = World.currentTick + 1 + check(state.popInt(), NumberNotNull);
         state.execution = ScriptState.NPC_SUSPENDED;
@@ -216,6 +217,7 @@ const NpcOps: CommandHandlers = {
     [ScriptOpcode.NPC_SETHUNTMODE]: state => {
         // TODO is this authentic? or is there npc_clearhuntmode (or similar)?
         const huntTypeId = state.popInt();
+        World.demoteNpcFast(state.activeNpc);
 
         if (huntTypeId === -1) {
             state.activeNpc.huntMode = -1;
@@ -240,6 +242,7 @@ const NpcOps: CommandHandlers = {
             state.activeNpc.resetDefaults();
             return;
         }
+        World.demoteNpcFast(state.activeNpc);
         state.activeNpc.targetOp = mode;
         let target: Entity | null;
         if (mode >= NpcMode.OPNPC1) {
@@ -284,6 +287,7 @@ const NpcOps: CommandHandlers = {
         check(percent, NumberNotNull);
 
         const npc = state.activeNpc;
+        World.demoteNpcFast(npc);
         const base = npc.baseLevels[stat];
         const current = npc.levels[stat];
         const healed = current + ((constant + (base * percent) / 100) | 0);
@@ -523,6 +527,7 @@ const NpcOps: CommandHandlers = {
 
         check(queueId, QueueValid);
 
+        World.demoteNpcFast(state.activeNpc);
         state.activeNpc.walktrigger = queueId - 1;
         state.activeNpc.walktriggerArg = arg;
     },
@@ -535,6 +540,7 @@ const NpcOps: CommandHandlers = {
         check(percent, NumberNotNull);
 
         const npc = state.activeNpc;
+        World.demoteNpcFast(npc);
         const base = npc.baseLevels[stat];
         const current = npc.levels[stat];
         const added = current + ((constant + (base * percent) / 100) | 0);
@@ -549,6 +555,7 @@ const NpcOps: CommandHandlers = {
         check(percent, NumberNotNull);
 
         const npc = state.activeNpc;
+        World.demoteNpcFast(npc);
         const base = npc.baseLevels[stat];
         const current = npc.levels[stat];
         const subbed = current - ((constant + (base * percent) / 100) | 0);
@@ -582,6 +589,7 @@ const NpcOps: CommandHandlers = {
             return;
         }
         // If npc moved 1 tick ago, delay for 1 tick. If npc moved this tick, delay for 2 ticks
+        World.demoteNpcFast(state.activeNpc);
         state.activeNpc.delayed = true;
         if (state.activeNpc.lastMovement === World.currentTick - 1) {
             state.activeNpc.delayedUntil = World.currentTick + 1;
@@ -596,6 +604,7 @@ const NpcOps: CommandHandlers = {
     },
 
     [ScriptOpcode.NPC_DESTINATION]: state => {
+        World.syncNpcWaypoint(state.activeNpc);
         if (!state.activeNpc.hasWaypoints()) {
             state.pushInt(state.activeNpc.coord);
             return;

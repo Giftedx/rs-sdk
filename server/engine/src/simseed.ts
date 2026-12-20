@@ -6,7 +6,9 @@
 const seedEnv = process.env.SIM_LOCKSTEP === '1' ? process.env.SIM_SEED : undefined;
 export const simSeed: number | null = seedEnv !== undefined && seedEnv !== '' ? (Number(seedEnv) >>> 0 || 1) : null;
 export const simSeedAnchor = new RegExp(process.env.SIM_SEED_ANCHOR ?? '.', 'i');
-let a = simSeed ?? 1;
+// Packed PRNG state: [0] = mulberry32 state `a`, [1] = total Math.random draws.
+// Shared Uint32Array lets hot loops (World.processNpcs) inline mulberry32 without closure or ESM live-binding writes.
+export const simRandState = new Uint32Array([simSeed ?? 1, 0]);
 const mix = (x: number, y: number) => {
     let h = Math.imul(x ^ 0x9e3779b9, 0x85ebca6b) ^ y;
     h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
@@ -14,21 +16,26 @@ const mix = (x: number, y: number) => {
 };
 /** Reseed Math.random for tick `n` since the anchor login; returns a 31-bit seed for JavaRandom. */
 export function simReseed(n: number): number {
-    a = mix(simSeed!, n) || 1;
+    simRandState[0] = mix(simSeed!, n) || 1;
     return mix(simSeed! ^ 0x5bd1e995, n) & 0x7fffffff;
 }
 /** Math.random draws so far; the per-tick trace prints the difference. */
-export let simRandDraws = 0;
+export function getSimRandDraws(): number {
+    return simRandState[1];
+}
+export let simMathRandom: (() => number) | null = null;
 if (simSeed !== null) {
     // mulberry32
-    Math.random = () => {
-        simRandDraws++;
-        a = (a + 0x6d2b79f5) >>> 0;
+    simMathRandom = () => {
+        simRandState[1] = (simRandState[1] + 1) >>> 0;
+        const a = (simRandState[0] + 0x6d2b79f5) >>> 0;
+        simRandState[0] = a;
         let t = a;
         t = Math.imul(t ^ (t >>> 15), t | 1);
         t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+    Math.random = simMathRandom;
     console.log(`[sim] SIM_SEED=${simSeed}: world randomness reseeded every tick (anchor ${simSeedAnchor})`);
 }
 

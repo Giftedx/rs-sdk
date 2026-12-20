@@ -608,7 +608,171 @@ test('step1x1NormalAndOcc and step1x1StrategyAndOcc border paths match reference
     }
 });
 
-test('ScriptRunner inlined opcodes, ScriptState pooling, and World.hasPlayerNear/HUNTALL pass in engine fixture', () => {
+test('step2x2StrategyAndOcc matches reference size-2 cardinal canTravel + occupancy across BLOCKED, INDOORS, OUTDOORS and LINE_OF_SIGHT', () => {
+    const dirs: [number, number][] = [
+        [-1, -1], [-1, 0], [-1, 1],
+        [0, -1],           [0, 1],
+        [1, -1],  [1, 0],  [1, 1],
+    ];
+    const origins: [number, number][] = [
+        [3219, 3219], // interior
+        [3216, 3219], // west border
+        [3222, 3222], // NE border straddling 4 zones
+    ];
+    const strategies: CollisionType[] = [
+        CollisionType.BLOCKED,
+        CollisionType.INDOORS,
+        CollisionType.OUTDOORS,
+        CollisionType.LINE_OF_SIGHT,
+    ];
+    const extraFlag = CollisionFlag.BLOCK_NPC_AND_PLAYERS | CollisionFlag.NPC_OCC | CollisionFlag.PLAYER_OCC;
+    const occMask = CollisionFlag.NPC_OCC;
+    const baseFlags = [CollisionFlag.OPEN, CollisionFlag.FLOOR, CollisionFlag.ROOF, CollisionFlag.LOC_PROJ_BLOCKER];
+
+    for (const collision of strategies) {
+        for (const [sx, sz] of origins) {
+            for (const [dx, dz] of dirs) {
+                for (let b = 0; b < baseFlags.length; b++) {
+                    const fRef = new CollisionEngine();
+                    const fOpt = new CollisionEngine();
+                    const bg = baseFlags[b]!;
+                    for (let ox = -1; ox <= 2; ox++) {
+                        for (let oz = -1; oz <= 2; oz++) {
+                            fRef.allocateIfAbsent(sx + ox, sz + oz, 0);
+                            fOpt.allocateIfAbsent(sx + ox, sz + oz, 0);
+                            if (bg !== CollisionFlag.OPEN) {
+                                fRef.add(sx + ox, sz + oz, 0, bg);
+                                fOpt.add(sx + ox, sz + oz, 0, bg);
+                            }
+                        }
+                    }
+                    for (let ox = 0; ox < 2; ox++) {
+                        for (let oz = 0; oz < 2; oz++) {
+                            fRef.add(sx + ox, sz + oz, 0, occMask);
+                            fOpt.add(sx + ox, sz + oz, 0, occMask);
+                        }
+                    }
+                    if ((b & 1) !== 0 && dx !== 0) {
+                        const bx = dx < 0 ? sx - 1 : sx + 2;
+                        const blk = collision === CollisionType.LINE_OF_SIGHT ? CollisionFlag.LOC_PROJ_BLOCKER : CollisionFlag.LOC;
+                        fRef.add(bx, sz + 1, 0, blk);
+                        fOpt.add(bx, sz + 1, 0, blk);
+                    }
+                    fRef.freezeBaseline();
+                    fOpt.freezeBaseline();
+
+                    let rStepX = 0;
+                    let rStepZ = 0;
+                    if (dx !== 0 && canTravel(fRef, 0, sx, sz, dx, 0, 2, extraFlag, collision)) {
+                        rStepX = dx;
+                    } else if (dz !== 0 && canTravel(fRef, 0, sx, sz, 0, dz, 2, extraFlag, collision)) {
+                        rStepZ = dz;
+                    }
+                    if (rStepX !== 0 || rStepZ !== 0) {
+                        fRef.moveSquare(sx, sz, 0, sx + rStepX, sz + rStepZ, 0, 2, occMask);
+                    } else {
+                        fRef.ensureSquare(sx, sz, 0, 2, occMask);
+                    }
+                    const rRef = (rStepX + 1) | ((rStepZ + 1) << 2);
+                    const rOpt = fOpt.step2x2StrategyAndOcc(0, sx, sz, dx, dz, extraFlag, occMask, collision);
+                    expect(rOpt).toBe(rRef);
+                    for (let ox = -1; ox <= 2; ox++) {
+                        for (let oz = -1; oz <= 2; oz++) {
+                            expect(fOpt.get(sx + ox, sz + oz, 0)).toBe(fRef.get(sx + ox, sz + oz, 0));
+                        }
+                    }
+                    expect(fOpt.restoreBaseline()).toBe(true);
+                    expect(fRef.restoreBaseline()).toBe(true);
+                    for (let ox = -1; ox <= 2; ox++) {
+                        for (let oz = -1; oz <= 2; oz++) {
+                            expect(fOpt.get(sx + ox, sz + oz, 0)).toBe(fRef.get(sx + ox, sz + oz, 0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+});
+
+test('CollisionEngine zoneEpochs, step*InZone, dirtyBits/dirtyOverflow, and layout/dirty versions track mutations accurately', () => {
+    const engine = new CollisionEngine();
+    const zIdx = CollisionEngine.zoneIndex(3220, 3220, 0);
+    const epSlot = CollisionEngine.zoneEpochSlot(zIdx);
+    expect(engine.getZoneEpoch(zIdx)).toBe(0);
+
+    engine.allocateIfAbsent(3220, 3220, 0);
+    const epAfterAlloc = engine.getZoneEpoch(zIdx);
+    expect(epAfterAlloc).toBeGreaterThan(0);
+
+    engine.add(3220, 3220, 0, CollisionFlag.NPC_OCC);
+    engine.add(3221, 3220, 0, CollisionFlag.LOC);
+    const epBeforeFreeze = engine.getZoneEpoch(zIdx);
+    expect(epBeforeFreeze).toBeGreaterThan(epAfterAlloc);
+
+    const dv0 = engine.dirtyVersion;
+    const lv0 = engine.layoutVersion;
+    engine.freezeBaseline();
+    expect(engine.dirtyVersion).toBe(dv0 + 1);
+    expect(engine.isDirtyTracking()).toBe(true);
+
+    // Stuck interior 1x1 step when occMask is already present must NOT bump zoneEpoch or dirty-mark.
+    const zone = engine.getZoneByIndex(zIdx)!;
+    expect(zone).toBeDefined();
+    const epStuck0 = engine.getZoneEpoch(zIdx);
+    const resStuck = engine.step1x1NormalInZone(zone, 4, 4, 1, 0, CollisionFlag.NPC_OCC, CollisionFlag.NPC_OCC, zIdx, epSlot, false);
+    expect(resStuck).toBe(5);
+    expect(engine.getZoneEpoch(zIdx)).toBe(epStuck0);
+
+    // Moving interior 1x1 step MUST bump zoneEpoch, return markedDirty bit (16) when zoneDirty=false, and update tiles.
+    const resMove = engine.step1x1NormalInZone(zone, 4, 4, -1, 0, CollisionFlag.NPC_OCC, CollisionFlag.NPC_OCC, zIdx, epSlot, false);
+    expect(resMove & 15).toBe((0) | (1 << 2)); // stepX=-1, stepZ=0
+    expect(resMove & 16).toBe(16);
+    expect(engine.getZoneEpoch(zIdx)).toBe(epStuck0 + 1);
+    expect(engine.get(3220, 3220, 0) & CollisionFlag.NPC_OCC).toBe(0);
+    expect(engine.get(3219, 3220, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+
+    // Second step with zoneDirty=true must NOT set markedDirty bit (16) while still bumping zoneEpoch.
+    const resMove2 = engine.step1x1NormalInZone(zone, 3, 4, 0, 1, CollisionFlag.NPC_OCC, CollisionFlag.NPC_OCC, zIdx, epSlot, true);
+    expect(resMove2 & 15).toBe((1) | (2 << 2)); // stepX=0, stepZ=+1
+    expect(resMove2 & 16).toBe(0);
+    expect(engine.getZoneEpoch(zIdx)).toBe(epStuck0 + 2);
+
+    // Test dirtyOverflow path for x >= 4096 (zx >= 512) and restoreBaseline clearing both dirtyBits and dirtyOverflow.
+    engine.add(5000, 3220, 0, CollisionFlag.LOC);
+    expect(engine.get(5000, 3220, 0)).toBe(CollisionFlag.LOC);
+    const epBeforeRestore = engine.getZoneEpoch(zIdx);
+    expect(engine.restoreBaseline()).toBe(true);
+    expect(engine.layoutVersion).toBe(lv0 + 1);
+    expect(engine.dirtyVersion).toBe(dv0 + 2);
+    expect(engine.getZoneEpoch(zIdx)).toBeGreaterThan(epBeforeRestore);
+    expect(engine.get(3220, 3220, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+    expect(engine.get(3219, 3221, 0)).toBe(0);
+    expect(engine.isZoneAllocated(5000, 3220, 0)).toBe(false);
+
+    // Interior 2x2 step2x2NormalInZone parity with step2x2NormalAndOcc.
+    engine.allocateIfAbsent(3219, 3219, 0);
+    engine.add(3219, 3219, 0, CollisionFlag.NPC_OCC);
+    engine.add(3220, 3219, 0, CollisionFlag.NPC_OCC);
+    engine.add(3219, 3220, 0, CollisionFlag.NPC_OCC);
+    engine.add(3220, 3220, 0, CollisionFlag.NPC_OCC);
+    const z2 = engine.getZoneByIndex(zIdx)!;
+    const ep2 = engine.getZoneEpoch(zIdx);
+    const r2 = engine.step2x2NormalInZone(z2, 3, 3, 0, 1, CollisionFlag.NPC_OCC, CollisionFlag.NPC_OCC, zIdx, epSlot, false);
+    expect(r2 & 15).toBe(1 | (2 << 2));
+    expect(r2 & 16).toBe(16);
+    expect(engine.getZoneEpoch(zIdx)).toBe(ep2 + 1);
+    expect(engine.get(3219, 3219, 0) & CollisionFlag.NPC_OCC).toBe(0);
+    expect(engine.get(3220, 3221, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+
+    // deallocateIfPresent bumps layoutVersion and zoneEpoch.
+    const lvBeforeDealloc = engine.layoutVersion;
+    const epBeforeDealloc = engine.getZoneEpoch(zIdx);
+    engine.deallocateIfPresent(3220, 3220, 0);
+    expect(engine.layoutVersion).toBe(lvBeforeDealloc + 1);
+    expect(engine.getZoneEpoch(zIdx)).toBe(epBeforeDealloc + 1);
+});
+
+test('ScriptRunner inlined opcodes, ScriptState pooling, World.hasPlayerNear/HUNTALL, and SoA NPC pass pass in engine fixture', () => {
     const result = Bun.spawnSync([process.execPath, 'test', join(import.meta.dir, 'fixtures/engine-script-perf.ts')], {
         cwd: join(import.meta.dir, '..'),
         stdout: 'pipe',

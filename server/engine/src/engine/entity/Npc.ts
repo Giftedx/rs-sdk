@@ -232,6 +232,30 @@ export default class Npc extends PathingEntity {
         return this.cachedCollisionStrategy;
     }
 
+    getCachedCollisionStrategy(): CollisionType | null {
+        return this.cachedCollisionStrategy;
+    }
+
+    getCachedBlockWalkFlag(): CollisionFlag {
+        return this.cachedBlockWalkFlag;
+    }
+
+    areStatsFull(): boolean {
+        const lv = this.levels;
+        const blv = this.baseLevels;
+        for (let i = 0; i < blv.length; i++) {
+            if (lv[i] !== blv[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    override setLifeCycle(tick: number): void {
+        World.demoteNpcFast(this);
+        super.setLifeCycle(tick);
+    }
+
     constructor(level: number, x: number, z: number, width: number, length: number, lifecycle: EntityLifeCycle, nid: number, type: number, blockWalk: BlockWalk) {
         super(level, x, z, width, length, lifecycle, blockWalk, MoveStrategy.NAIVE, NpcInfoProt.FACE_COORD, NpcInfoProt.FACE_ENTITY);
         this.nid = nid;
@@ -265,6 +289,7 @@ export default class Npc extends PathingEntity {
     // ---
 
     turn(): void {
+        World.demoteNpcFast(this);
         let huntIsPlayer = false;
         if (this.huntMode !== -1) {
             if (this.cachedHuntMode !== this.huntMode) {
@@ -327,11 +352,13 @@ export default class Npc extends PathingEntity {
                     }
                     this.stuckCounter = 0;
                 }
-            } else if (this.waypointIndex !== -1) {
+                World.promoteNpcFast(this, huntIsPlayer, type);
+            } else {
                 const type = this.getType();
-                if (type.moverestrict !== MoveRestrict.NOMOVE) {
+                if (this.waypointIndex !== -1 && type.moverestrict !== MoveRestrict.NOMOVE) {
                     this.stepFastWalk(type);
                 }
+                World.promoteNpcFast(this, huntIsPlayer, type);
             }
             return;
         }
@@ -462,6 +489,7 @@ export default class Npc extends PathingEntity {
 
     setTimer(interval: number) {
         if (interval !== -1) {
+            World.demoteNpcFast(this);
             this.timerInterval = interval;
         }
     }
@@ -490,7 +518,7 @@ export default class Npc extends PathingEntity {
             !(this.blockWalk === BlockWalk.NONE && type.moverestrict === MoveRestrict.PASSTHRU) &&
             Environment.node.members &&
             this.blockWalk !== BlockWalk.PLAYER &&
-            (this.width === 1 || (this.width === 2 && collisionStrategy === CollisionType.NORMAL))
+            (this.width === 1 || this.width === 2)
         ) {
             const occMask =
                 this.blockWalk === BlockWalk.NPC
@@ -503,7 +531,9 @@ export default class Npc extends PathingEntity {
                     ? collisionStrategy === CollisionType.NORMAL
                         ? collisionFlags.step1x1NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask)
                         : collisionFlags.step1x1StrategyAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask, collisionStrategy)
-                    : collisionFlags.step2x2NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask);
+                    : collisionStrategy === CollisionType.NORMAL
+                        ? collisionFlags.step2x2NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask)
+                        : collisionFlags.step2x2StrategyAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask, collisionStrategy);
             const stepX = (packed & 3) - 1;
             const stepZ = (packed >> 2) - 1;
             this.x = srcX + stepX;
@@ -546,6 +576,7 @@ export default class Npc extends PathingEntity {
             if (state === ScriptState.WORLD_SUSPENDED) {
                 World.enqueueScript(script, script.popInt());
             } else if (state === ScriptState.NPC_SUSPENDED) {
+                World.demoteNpcFast(script.activeNpc);
                 script.activeNpc.activeScript = script;
             } else {
                 script.activePlayer.activeScript = script;
@@ -570,6 +601,7 @@ export default class Npc extends PathingEntity {
     }
 
     enqueueScript(queueId: number, delay = 0, arg: number = 0) {
+        World.demoteNpcFast(this);
         const request = new NpcQueueRequest(queueId, [], delay);
         request.lastInt = arg;
         this.queue.addTail(request);
@@ -609,6 +641,7 @@ export default class Npc extends PathingEntity {
 
     // Very awkward function - needs to be reworked
     resetEntity(respawn: boolean) {
+        World.demoteNpcFast(this);
         if (respawn) {
             this.type = this.baseType;
             this.uid = (this.type << 16) | this.nid;
@@ -711,6 +744,7 @@ export default class Npc extends PathingEntity {
     }
 
     clearPatrol() {
+        World.demoteNpcFast(this);
         this.nextPatrolPoint = 0;
         this.stuckCounter = 0;
         this.patrolDelayTicksRemaining = -1;
@@ -733,6 +767,7 @@ export default class Npc extends PathingEntity {
     }
 
     resetDefaults(): void {
+        World.demoteNpcFast(this);
         this.clearInteraction();
         const type: NpcType = this.getType();
         this.targetOp = type.defaultmode;

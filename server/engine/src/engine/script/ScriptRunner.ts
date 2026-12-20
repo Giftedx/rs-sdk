@@ -104,7 +104,7 @@ export default class ScriptRunner {
         const pooled = ScriptRunner.STATE_POOL.pop();
         let state: ScriptState;
         if (pooled !== undefined) {
-            pooled.reset(script, args);
+            pooled.initFromPool(script, args);
             state = pooled;
         } else {
             state = new ScriptState(script, args);

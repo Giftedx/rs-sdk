@@ -5,8 +5,15 @@ import { ScriptOpcode } from '../../src/engine/script/ScriptOpcode';
 import ScriptRunner from '../../src/engine/script/ScriptRunner';
 import ScriptState from '../../src/engine/script/ScriptState';
 import { CoordGrid } from '../../src/engine/CoordGrid';
+import { BlockWalk } from '../../src/engine/entity/BlockWalk';
+import { EntityLifeCycle } from '../../src/engine/entity/EntityLifeCycle';
 import { HuntVis } from '../../src/engine/entity/hunt/HuntVis';
+import Npc from '../../src/engine/entity/Npc';
+import { NpcMode } from '../../src/engine/entity/NpcMode';
 import Player from '../../src/engine/entity/Player';
+import { collisionFlags } from '../../src/engine/GameMap';
+import { CollisionFlag } from '../../src/engine/routefinder/index';
+import NpcType from '../../src/cache/config/NpcType';
 import { toBase37 } from '../../src/util/JString';
 
 function makeSyntheticScript(
@@ -178,5 +185,132 @@ test('World.hasPlayerNear and HUNTALL/HUNTNEXT match proximity bounds and valida
         p.unlink();
         if (prevSlot === undefined) delete World.players[p.slot];
         else World.players[p.slot] = prevSlot;
+    }
+});
+
+test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoint sync, and demotion on external mutations', () => {
+    // Load NPC configs once via World.reload if not already loaded.
+    if (NpcType.count === 0) {
+        World.reload();
+    }
+    // Pick a standard 1x1 wandering NPC type (type 0 = Hans or first 1x1 normal wanderer).
+    let wanderTypeId = -1;
+    for (let id = 0; id < NpcType.count; id++) {
+        const t = NpcType.get(id);
+        if (t && t.size === 1 && t.moverestrict === 0 && t.defaultmode === NpcMode.WANDER && t.wanderrange > 0 && t.timer <= 0 && t.huntmode === -1) {
+            wanderTypeId = id;
+            break;
+        }
+    }
+    expect(wanderTypeId).toBeGreaterThanOrEqual(0);
+
+    // Allocate an isolated 8x8 collision zone at (3520, 3520, 0) and place a wall east of (3524, 3524).
+    const sx = 3524;
+    const sz = 3524;
+    collisionFlags.allocateIfAbsent(sx, sz, 0);
+    collisionFlags.add(sx + 1, sz, 0, CollisionFlag.LOC);
+
+    const nid = 15900;
+    const npc = new Npc(0, sx, sz, 1, 1, EntityLifeCycle.RESPAWN, nid, wanderTypeId, BlockWalk.NPC);
+    const w = World as unknown as {
+        processNpcs(): void;
+        processCleanup(): void;
+        npcProcessCursor: number;
+    };
+
+    try {
+        World.addNpc(npc, -1, true);
+        // Settle initial tele=true spawn tick via processNpcs + processCleanup.
+        World.currentTick = 100;
+        w.npcProcessCursor = -1;
+        w.processNpcs();
+        w.processCleanup();
+        expect(World.isNpcFastPromoted(nid)).toBe(false);
+
+        // Tick 101: enters Npc.turn() fast path and promotes into SoA.
+        World.currentTick = 101;
+        w.npcProcessCursor = -1;
+        // Stub Math.random to 0.99 so wander does not randomize during deterministic stuck/clock assertions.
+        const origRand = Math.random;
+        Math.random = () => 0.99;
+        try {
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+            const lcAt101 = npc.lifecycleTick;
+            const scAt101 = npc.stuckCounter;
+
+            // Queue east waypoint (blocked by LOC at sx+1,sz), re-promote on tick 102, then run ticks 103 & 104 via SoA.
+            npc.queueWaypoint(sx + 1, sz);
+            expect(World.isNpcFastPromoted(nid)).toBe(false);
+
+            World.currentTick = 102;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+            expect(npc.x).toBe(sx);
+            expect(npc.z).toBe(sz);
+
+            // Tick 103: stuck in SoA -> populates stuck-epoch cache.
+            World.currentTick = 103;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(npc.x).toBe(sx);
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+
+            // Tick 104: hits stuck-epoch cache.
+            World.currentTick = 104;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(npc.x).toBe(sx);
+
+            // Waypoint sync must expose the queued waypoint without demoting.
+            npc.waypointIndex = -1;
+            World.syncNpcWaypoint(npc);
+            expect(npc.waypointIndex).toBe(0);
+            expect(npc.waypoints[0]).toBe(CoordGrid.packCoord(0, sx + 1, sz));
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+
+            // Remove the east wall -> bumps zoneEpoch -> tick 105 MUST immediately invalidate stuck cache and move east!
+            collisionFlags.remove(sx + 1, sz, 0, CollisionFlag.LOC);
+            World.currentTick = 105;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(npc.x).toBe(sx + 1);
+            expect(npc.z).toBe(sz);
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+
+            // After moving on tick 105 (and cleanup), demoting before tick 106 must restore exact lazy clocks:
+            // lifecycleTick decremented 4 times (102, 103, 104, 105), stuckCounter reset on move + post-inc = 1, waypoint cleared.
+            World.currentTick = 106;
+            w.npcProcessCursor = -1;
+            World.demoteNpcFast(npc);
+            expect(World.isNpcFastPromoted(nid)).toBe(false);
+            expect(npc.lifecycleTick).toBe(lcAt101 - 4);
+            expect(npc.stuckCounter).toBe(1);
+            expect(npc.waypointIndex).toBe(-1);
+            expect(scAt101).toBeGreaterThanOrEqual(0);
+
+            // Verify setLifeCycle on a promoted NPC demotes FIRST so the new lifecycleTick is NOT overwritten!
+            World.currentTick = 106;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+            npc.setLifeCycle(12);
+            expect(World.isNpcFastPromoted(nid)).toBe(false);
+            expect(npc.lifecycleTick).toBe(12);
+        } finally {
+            Math.random = origRand;
+        }
+    } finally {
+        World.removeNpc(npc, -1);
+        World.npcs.remove(nid);
+        npc.cleanup();
+        collisionFlags.deallocateIfPresent(sx, sz, 0);
     }
 });

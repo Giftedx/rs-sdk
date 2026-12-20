@@ -2432,6 +2432,7 @@ export default class Player extends PathingEntity {
             if (state === ScriptState.WORLD_SUSPENDED) {
                 World.enqueueScript(script, script.popInt());
             } else if (state === ScriptState.NPC_SUSPENDED) {
+                World.demoteNpcFast(script.activeNpc);
                 script.activeNpc.activeScript = script;
             } else {
                 script.activePlayer.activeScript = script;

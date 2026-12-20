@@ -41,7 +41,9 @@ import { BlockWalk } from '#/engine/entity/BlockWalk.js';
 import { mergeObjOrigin, ObjOrigin } from '#/engine/entity/Ironman.js';
 import { EntityLifeCycle } from '#/engine/entity/EntityLifeCycle.js';
 import { NpcList } from '#/engine/entity/EntityList.js';
+import { MoveRestrict } from '#/engine/entity/MoveRestrict.js';
 import { MoveSpeed } from '#/engine/entity/MoveSpeed.js';
+import { MoveStrategy } from '#/engine/entity/MoveStrategy.js';
 import { PlayerTimerType } from '#/engine/entity/EntityTimer.js';
 import { HuntModeType } from '#/engine/entity/hunt/HuntModeType.js';
 import Loc from '#/engine/entity/Loc.js';
@@ -49,6 +51,7 @@ import LocObjEvent from '#/engine/entity/LocObjEvent.js';
 import { isClientConnected, NetworkPlayer } from '#/engine/entity/NetworkPlayer.js';
 import Npc from '#/engine/entity/Npc.js';
 import { NpcEventRequest, NpcEventType } from '#/engine/entity/NpcEventRequest.js';
+import { NpcMode } from '#/engine/entity/NpcMode.js';
 import { NpcStat } from '#/engine/entity/NpcStat.js';
 import Obj from '#/engine/entity/Obj.js';
 import Player from '#/engine/entity/Player.js';
@@ -58,7 +61,8 @@ import { PlayerStat, PlayerStatEnabled, PlayerStatNameMap } from '#/engine/entit
 import { PlayerTelemetryEvent } from '#/engine/entity/tracking/PlayerTelemetry.js';
 import { SessionLog } from '#/engine/entity/tracking/SessionLog.js';
 import { WealthTransactionEvent, WealthEvent } from '#/engine/entity/tracking/WealthEvent.js';
-import GameMap, { changeLocCollision, changeNpcCollision, changeBlockCollision, changePlayerOccCollision } from '#/engine/GameMap.js';
+import GameMap, { changeLocCollision, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, collisionFlags } from '#/engine/GameMap.js';
+import { CollisionFlag, CollisionType } from '#/engine/routefinder/index.js';
 import { Inventory } from '#/engine/Inventory.js';
 import ScriptPointer from '#/engine/script/ScriptPointer.js';
 import ScriptProvider from '#/engine/script/ScriptProvider.js';
@@ -76,7 +80,7 @@ import UpdateIgnoreList from '#/network/game/server/model/UpdateIgnoreList.js';
 import UpdateRebootTimer from '#/network/game/server/model/UpdateRebootTimer.js';
 import ClientSocket from '#/server/ClientSocket.js';
 import NullClientSocket from '#/server/NullClientSocket.js';
-import { simSeed, simSeedAnchor, simReseed, simRandDraws, simActionFlush, simNpcHash } from '#/simseed.js';
+import { simSeed, simSeedAnchor, simReseed, getSimRandDraws, simRandState, simMathRandom, simActionFlush, simNpcHash } from '#/simseed.js';
 import JavaRandom from '#/util/JavaRandom.js';
 import { FriendsServerOpcodes } from '#/server/friend/FriendServer.js';
 import { FriendThreadMessage } from '#/server/friend/FriendThread.js';
@@ -200,6 +204,45 @@ class World {
     private readonly npcCleanupFlags: Uint8Array = new Uint8Array(World.NPCS);
     private readonly npcInfoStamp: Int32Array = new Int32Array(World.NPCS);
     private infoStampCounter: number = 0;
+
+    // Cache-line-packed interleaved SoA hot table for active fast-path NPCs (~97% of world).
+    // 8 Int32s (32 bytes = half a 64B cache line) per nid; zero extra fields on Npc instances.
+    // Layout per nid (o = nid << 3):
+    //   soa[o+0]: meta = mask(8b) | stuckDir(4b<<8) | wanderRange(10b<<12) | strategy(3b<<22) | lastStepEqPos(1b<<25) | cleanupPending(1b<<31)
+    //   soa[o+1]: pos = (z & 0x3fff) | ((x & 0x3fff) << 14) | ((level & 3) << 28)
+    //   soa[o+2]: wp = -1 or (wpZ & 0x3fff) | ((wpX & 0x3fff) << 14)
+    //   soa[o+3]: stuckEpoch = zoneEpochs[epSlot] | 0
+    //   soa[o+4]: nextEventTick = conservative lower bound on next timer / non-full regen / 501t stuck teleport
+    //   soa[o+5]: startPos = (startZ & 0x3fff) | ((startX & 0x3fff) << 14) | ((startLevel & 3) << 28)
+    //   soa[o+6]: extraFlag
+    //   soa[o+7]: occMask
+    private static readonly FAST_ACTIVE = 1;
+    private static readonly FAST_WANDER = 2;
+    private static readonly FAST_NOMOVE = 4;
+    private static readonly FAST_HUNT_PLAYER = 8;
+    private static readonly FAST_HAS_TIMER = 16;
+    private static readonly FAST_STATS_FULL = 32;
+    private static readonly FAST_2X2 = 64;
+    private static readonly FAST_STRATEGY_NON_NORMAL = 128;
+    private static readonly FAST_STUCK_DIR_MASK = 0xf00;
+    private static readonly FAST_LAST_STEP_EQ_POS = 1 << 25;
+    private static readonly FAST_ZONE_DIRTY = 1 << 26;
+    private static readonly FAST_CLEANUP_PENDING = 1 << 31;
+    private static readonly SOA_FACE_LUT = new Int8Array([5, 6, 7, 3, -1, 4, 0, 1, 2]);
+
+    private readonly soa: Int32Array = new Int32Array(World.NPCS * 8);
+    // Cold clock anchors touched only on promote, demote, processWorld, move (stuckTeleTick), or rare nextEventTick.
+    // Layout per nid (o = nid << 3):
+    //   [0]=promotedTick, [1]=baseLifecycleTick, [2]=baseHuntClock, [3]=baseRegenClock,
+    //   [4]=regenInterval, [5]=baseTimerClock, [6]=timerInterval, [7]=stuckTeleTick
+    private readonly soaCold: Int32Array = new Int32Array(World.NPCS * 8);
+    // Direct cached CollisionEngine 8x8 zone Uint32Array for each promoted NPC's current zone.
+    // Eliminates the 2-level 26 MB CollisionEngine.pages[hi][lo] lookup on ~92% of steps.
+    private readonly soaZone: (Uint32Array | undefined)[] = new Array(World.NPCS);
+    private soaZoneLayoutVersion: number = -1;
+    private soaDirtyVersion: number = -1;
+    // Ascending nid boundary of completed NPC turns on World.currentTick (-1 before processNpcs, World.NPCS after).
+    private npcProcessCursor: number = -1;
     private readonly syncNearNpcBound = (npc: Npc): void => {
         this.syncNpcInfo(npc, true);
     };
@@ -315,6 +358,14 @@ class World {
         if (nid < 0 || nid >= World.NPCS) {
             return;
         }
+        const o = nid << 3;
+        if (level >= 2) {
+            if (this.soa[o] !== 0) {
+                this.demoteNpcFast(npc);
+            }
+        } else if (this.soa[o] !== 0) {
+            this.soa[o] |= World.FAST_CLEANUP_PENDING;
+        }
         const cur = this.npcCleanupFlags[nid];
         if (cur === 0) {
             this.npcCleanupFlags[nid] = level;
@@ -324,11 +375,168 @@ class World {
         }
     }
 
+    promoteNpcFast(npc: Npc, huntIsPlayer: boolean, type: NpcType): void {
+        const nid = npc.nid;
+        if (
+            nid < 0 ||
+            nid >= World.NPCS ||
+            npc.waypointIndex > 0 ||
+            npc.tele ||
+            !npc.isActive ||
+            npc.delayed ||
+            npc.activeScript !== null ||
+            this.npcCleanupFlags[nid] >= 2 ||
+            type.wanderrange < 0 ||
+            type.wanderrange > 1023
+        ) {
+            return;
+        }
+        const o = nid << 3;
+        const noMove = type.moverestrict === MoveRestrict.NOMOVE;
+        let meta = World.FAST_ACTIVE | ((type.wanderrange & 0x3ff) << 12);
+        const isWander = npc.targetOp === NpcMode.WANDER;
+        if (isWander) meta |= World.FAST_WANDER;
+        if (huntIsPlayer) meta |= World.FAST_HUNT_PLAYER;
+        const hasTimer = npc.timerInterval > 0;
+        if (hasTimer) meta |= World.FAST_HAS_TIMER;
+        if (noMove) {
+            meta |= World.FAST_NOMOVE;
+            this.soa[o + 6] = 0;
+            this.soa[o + 7] = 0;
+        } else {
+            const strategy = npc.getCachedCollisionStrategy();
+            const extraFlag = npc.getCachedBlockWalkFlag();
+            if (
+                strategy === null ||
+                extraFlag === CollisionFlag.NULL ||
+                npc.moveStrategy === MoveStrategy.FLY ||
+                (npc.blockWalk === BlockWalk.NONE && type.moverestrict === MoveRestrict.PASSTHRU) ||
+                !Environment.node.members ||
+                npc.blockWalk === BlockWalk.PLAYER ||
+                npc.width !== npc.length ||
+                (npc.width !== 1 && npc.width !== 2)
+            ) {
+                return;
+            }
+            if (npc.width === 2) {
+                meta |= World.FAST_2X2;
+            }
+            if (strategy !== CollisionType.NORMAL) {
+                meta |= World.FAST_STRATEGY_NON_NORMAL | ((strategy & 7) << 22);
+            }
+            this.soa[o + 6] = extraFlag;
+            this.soa[o + 7] =
+                npc.blockWalk === BlockWalk.NPC
+                    ? CollisionFlag.NPC_OCC
+                    : npc.blockWalk === BlockWalk.ALL
+                        ? CollisionFlag.NPC_OCC | CollisionFlag.BLOCK_NPC_AND_PLAYERS
+                        : 0;
+        }
+        const statsFull = npc.regenInterval === type.regenrate && npc.areStatsFull();
+        if (statsFull) {
+            meta |= World.FAST_STATS_FULL;
+        }
+        if (this.npcCleanupFlags[nid] === 1) {
+            meta |= World.FAST_CLEANUP_PENDING;
+        }
+
+        const t0 = this.currentTick;
+        const timerFire = hasTimer ? t0 + (npc.timerInterval - npc.timerClock) : 0x7fffffff;
+        const regenFire = statsFull ? 0x7fffffff : t0 + Math.max(1, npc.regenInterval - npc.regenClock);
+        const stuckFire = isWander ? t0 + (502 - npc.stuckCounter) : 0x7fffffff;
+
+        this.soa[o] = meta;
+        this.soa[o + 1] = (npc.z & 0x3fff) | ((npc.x & 0x3fff) << 14) | ((npc.level & 3) << 28);
+        this.soa[o + 2] = npc.waypointIndex === 0 ? npc.waypoints[0] : -1;
+        this.soa[o + 3] = 0;
+        this.soa[o + 4] = Math.min(timerFire, regenFire, stuckFire);
+        this.soa[o + 5] = (npc.startZ & 0x3fff) | ((npc.startX & 0x3fff) << 14) | ((npc.startLevel & 3) << 28);
+
+        this.soaCold[o] = t0;
+        this.soaCold[o + 1] = npc.lifecycleTick;
+        this.soaCold[o + 2] = npc.huntClock;
+        this.soaCold[o + 3] = npc.regenClock;
+        this.soaCold[o + 4] = npc.regenInterval;
+        this.soaCold[o + 5] = npc.timerClock;
+        this.soaCold[o + 6] = npc.timerInterval;
+        this.soaCold[o + 7] = stuckFire;
+        this.soaZone[nid] = undefined;
+    }
+
+    demoteNpcFast(npc: Npc): void {
+        const nid = npc.nid;
+        if (nid < 0 || nid >= World.NPCS) {
+            return;
+        }
+        const o = nid << 3;
+        const meta = this.soa[o];
+        if (meta === 0) {
+            return;
+        }
+        this.soa[o] = 0;
+        this.soaZone[nid] = undefined;
+        const lastTurnTick = nid < this.npcProcessCursor ? this.currentTick : this.currentTick - 1;
+        const elapsed = lastTurnTick - this.soaCold[o];
+        npc.lifecycleTick = this.soaCold[o + 1] - elapsed;
+        if ((meta & World.FAST_HUNT_PLAYER) !== 0) {
+            npc.huntClock = this.soaCold[o + 2] + elapsed;
+        }
+        const regenInterval = this.soaCold[o + 4];
+        npc.regenInterval = regenInterval;
+        if ((meta & World.FAST_STATS_FULL) !== 0) {
+            npc.regenClock = regenInterval > 0 ? (this.soaCold[o + 3] + elapsed) % regenInterval : (elapsed === 0 ? this.soaCold[o + 3] : 0);
+        } else {
+            npc.regenClock = this.soaCold[o + 3] + elapsed;
+        }
+        if ((meta & World.FAST_HAS_TIMER) !== 0) {
+            npc.timerClock = this.soaCold[o + 5] + elapsed;
+        }
+        if ((meta & World.FAST_WANDER) !== 0) {
+            npc.stuckCounter = 502 - (this.soaCold[o + 7] - lastTurnTick);
+        }
+        if ((meta & World.FAST_LAST_STEP_EQ_POS) !== 0) {
+            const pos = this.soa[o + 1];
+            npc.lastStepX = (pos >> 14) & 0x3fff;
+            npc.lastStepZ = pos & 0x3fff;
+        }
+        const wp = this.soa[o + 2];
+        if (wp === -1) {
+            npc.waypointIndex = -1;
+        } else {
+            npc.waypoints[0] = wp;
+            npc.waypointIndex = 0;
+        }
+    }
+
+    syncNpcWaypoint(npc: Npc): void {
+        const nid = npc.nid;
+        if (nid < 0 || nid >= World.NPCS) {
+            return;
+        }
+        const o = nid << 3;
+        if (this.soa[o] === 0) {
+            return;
+        }
+        const wp = this.soa[o + 2];
+        if (wp === -1) {
+            npc.waypointIndex = -1;
+        } else {
+            npc.waypoints[0] = wp;
+            npc.waypointIndex = 0;
+        }
+    }
+
+    isNpcFastPromoted(nid: number): boolean {
+        return nid >= 0 && nid < World.NPCS && this.soa[nid << 3] !== 0;
+    }
+
     clearNpcTracking(nid: number): void {
         if (nid >= 0 && nid < World.NPCS) {
             this.npcInfoFlags[nid] = 0;
             this.npcCleanupFlags[nid] = 0;
             this.npcInfoStamp[nid] = 0;
+            this.soa[nid << 3] = 0;
+            this.soaZone[nid] = undefined;
         }
     }
 
@@ -342,6 +550,9 @@ class World {
         this.npcInfoFlags.fill(0);
         this.npcCleanupFlags.fill(0);
         this.npcInfoStamp.fill(0);
+        this.soa.fill(0);
+        this.soaZone.fill(undefined);
+        this.npcProcessCursor = -1;
     }
 
     // zones
@@ -627,8 +838,9 @@ class World {
         }
         const active = this.npcs.prepareActiveCache();
         const nn = active.length, nh = simNpcHash(active);
-        const draws = simRandDraws - this.simTraceDraws;
-        this.simTraceDraws = simRandDraws;
+        const curDraws = getSimRandDraws();
+        const draws = curDraws - this.simTraceDraws;
+        this.simTraceDraws = curDraws;
         this.simTraceLines.push(`n=${this.currentTick - this.simAnchorTick} t=${this.currentTick} ph=${ph.toString(16)} nh=${nh.toString(16)} np=${np} nn=${nn} r=${draws} io=${this.loginRequests.size}/${this.logoutRequests.size} late=${this.simLate}`);
         if (this.simTraceLines.length >= 50 || !np) { fs.appendFileSync(process.env.SIM_TRACE_FILE!, this.simTraceLines.join('\n') + '\n'); this.simTraceLines = []; }
     }
@@ -636,6 +848,7 @@ class World {
     cycle(): void {
         try {
             const start: number = Date.now();
+            this.npcProcessCursor = -1;
             if (SIM_LOCKSTEP && process.env.SIM_TRACE_FILE) this.simTrace();
             simActionFlush();
             if (simSeed !== null) JavaRandom.setSeed(simReseed(this.currentTick - this.simAnchorTick));
@@ -841,6 +1054,7 @@ class World {
             }
 
             this.currentTick++;
+            this.npcProcessCursor = -1;
             this.nextTick += this.tickRate;
 
             // ----
@@ -897,6 +1111,7 @@ class World {
                     script.activePlayer.activeScript = script;
                 } else if (state === ScriptState.NPC_SUSPENDED) {
                     // suspend to npc (probably not needed)
+                    this.demoteNpcFast(script.activeNpc);
                     script.activeNpc.activeScript = script;
                 } else if (state === ScriptState.WORLD_SUSPENDED) {
                     // suspend to world again
@@ -946,6 +1161,11 @@ class World {
                     if (npc && npc.isActive && npc.huntMode !== -1) {
                         const hunt = HuntType.get(npc.huntMode);
                         if (hunt && hunt.type === HuntModeType.PLAYER) {
+                            const o = nid << 3;
+                            const meta = this.soa[o];
+                            if (meta !== 0 && (meta & World.FAST_HUNT_PLAYER) !== 0) {
+                                npc.huntClock = this.soaCold[o + 2] + ((this.currentTick - 1) - this.soaCold[o]);
+                            }
                             npc.huntTarget = null;
                             const r = npc.huntrange;
                             if (npc.huntClock < hunt.rate - 1 || r < 1) {
@@ -967,6 +1187,9 @@ class World {
                                 }
                             }
                             npc.huntAll(hunt);
+                            if (npc.huntTarget !== null) {
+                                this.demoteNpcFast(npc);
+                            }
                         }
                     }
                 }
@@ -1062,71 +1285,380 @@ class World {
         const cachedIds = npcs.getActiveIds();
         const len = cache.length;
         if (near === null) {
-            for (let i = 0; i < len; i++) {
-                const npc = cache[i];
-                try {
-                    npc.turn();
-                } catch (err) {
-                    console.error(err);
-                    this.removeNpc(npc, 0);
-                }
-                if (npcs.getActiveVersion() !== v) {
-                    const ids = npcs.getSlotIds();
-                    for (let id = cachedIds[i] + 1; id < ids.length; id++) {
-                        const index = ids[id];
-                        if (index === -1) {
-                            continue;
-                        }
-                        const remaining = npcs[index];
-                        if (typeof remaining === 'undefined') {
-                            continue;
-                        }
-                        try {
-                            remaining.turn();
-                        } catch (err) {
-                            console.error(err);
-                            this.removeNpc(remaining, 0);
-                        }
-                    }
-                    break;
-                }
-            }
+            this.processNpcsFastAll(npcs, cache, cachedIds, len, v);
         } else {
             for (let i = 0; i < len; i++) {
                 const npc = cache[i];
                 if (near.has(Math.floor(npc.x / SIM_NPC_NEAR) * 65536 + Math.floor(npc.z / SIM_NPC_NEAR))) {
-                    try {
-                        npc.turn();
-                    } catch (err) {
-                        console.error(err);
-                        this.removeNpc(npc, 0);
-                    }
+                    this.npcProcessCursor = npc.nid;
+                    this.runNpcTurnSafe(npc);
                 }
                 if (npcs.getActiveVersion() !== v) {
-                    const ids = npcs.getSlotIds();
-                    for (let id = cachedIds[i] + 1; id < ids.length; id++) {
-                        const index = ids[id];
-                        if (index === -1) {
-                            continue;
-                        }
-                        const remaining = npcs[index];
-                        if (typeof remaining === 'undefined') {
-                            continue;
-                        }
-                        if (near.has(Math.floor(remaining.x / SIM_NPC_NEAR) * 65536 + Math.floor(remaining.z / SIM_NPC_NEAR))) {
-                            try {
-                                remaining.turn();
-                            } catch (err) {
-                                console.error(err);
-                                this.removeNpc(remaining, 0);
-                            }
-                        }
-                    }
+                    this.processRemainingNpcs(npcs, cachedIds[i] + 1, near);
                     break;
                 }
             }
         }
+        this.npcProcessCursor = World.NPCS;
         this.cycleStats[WorldStat.NPC] = Date.now() - start;
+    }
+
+    private runNpcTurnSafe(npc: Npc): void {
+        try {
+            npc.turn();
+        } catch (err) {
+            console.error(err);
+            this.removeNpc(npc, 0);
+        }
+    }
+
+    private runSoaTeleportSafe(npc: Npc): void {
+        try {
+            npc.teleport(npc.startX, npc.startZ, npc.startLevel);
+            npc.validateDistanceWalked();
+            npc.stuckCounter = 0;
+        } catch (err) {
+            console.error(err);
+            this.removeNpc(npc, 0);
+        }
+    }
+
+    // Small, try/catch-free hot loop for full-scope NPC processing so JSC FTL compiles with minimal register pressure.
+    private processNpcsFastAll(npcs: NpcList, cache: Npc[], cachedIds: Int32Array, len: number, v: number): void {
+        const soa = this.soa;
+        const soaCold = this.soaCold;
+        const soaZone = this.soaZone;
+        if (collisionFlags.layoutVersion !== this.soaZoneLayoutVersion) {
+            soaZone.fill(undefined);
+            this.soaZoneLayoutVersion = collisionFlags.layoutVersion;
+        }
+        if (collisionFlags.dirtyVersion !== this.soaDirtyVersion) {
+            if (this.soaDirtyVersion !== -1) {
+                const clearDirty = ~World.FAST_ZONE_DIRTY;
+                for (let k = 0; k < soa.length; k += 8) {
+                    soa[k] &= clearDirty;
+                }
+            }
+            this.soaDirtyVersion = collisionFlags.dirtyVersion;
+        }
+        const zoneEpochs = collisionFlags.zoneEpochs;
+        const currentTick = this.currentTick;
+        const fastRand = simSeed !== null && Math.random === simMathRandom;
+        let randA = fastRand ? (simRandState[0] | 0) : 0;
+        let randDraws = fastRand ? (simRandState[1] | 0) : 0;
+
+        for (let i = 0; i < len; i++) {
+            const nid = cachedIds[i];
+            const o = nid << 3;
+            const meta = soa[o];
+            if (meta > 0) {
+                let checkStuck = false;
+                if (currentTick >= soa[o + 4]) {
+                    const ev = this.checkSoaEventDue(meta, o, currentTick);
+                    if (ev === 1) {
+                        if (fastRand) {
+                            simRandState[0] = randA >>> 0;
+                            simRandState[1] = randDraws >>> 0;
+                        }
+                        this.npcProcessCursor = nid;
+                        const npc = cache[i];
+                        this.demoteNpcFast(npc);
+                        this.runNpcTurnSafe(npc);
+                        if (collisionFlags.layoutVersion !== this.soaZoneLayoutVersion) {
+                            soaZone.fill(undefined);
+                            this.soaZoneLayoutVersion = collisionFlags.layoutVersion;
+                        }
+                        if (fastRand) {
+                            randA = simRandState[0] | 0;
+                            randDraws = simRandState[1] | 0;
+                        }
+                        if (npcs.getActiveVersion() !== v) {
+                            if (fastRand) {
+                                simRandState[0] = randA >>> 0;
+                                simRandState[1] = randDraws >>> 0;
+                            }
+                            this.processRemainingNpcs(npcs, nid + 1, null);
+                            return;
+                        }
+                        continue;
+                    }
+                    checkStuck = ev === 2;
+                }
+
+                if ((meta & World.FAST_NOMOVE) === 0) {
+                    let wp = soa[o + 2];
+                    const pos = soa[o + 1];
+                    const x = (pos >> 14) & 0x3fff;
+                    const z = pos & 0x3fff;
+                    if ((meta & World.FAST_WANDER) !== 0) {
+                        if (fastRand) {
+                            randDraws = (randDraws + 1) | 0;
+                            randA = (randA + 0x6d2b79f5) | 0;
+                            let t = randA;
+                            t = Math.imul(t ^ (t >>> 15), t | 1);
+                            t ^= (t + Math.imul(t ^ (t >>> 7), t | 61)) | 0;
+                            if (((t ^ (t >>> 14)) & 0xe0000000) === 0) {
+                                const range = (meta >> 12) & 0x3ff;
+                                const r2 = range * 2;
+                                randDraws = (randDraws + 2) | 0;
+                                randA = (randA + 0x6d2b79f5) | 0;
+                                let t1 = randA;
+                                t1 = Math.imul(t1 ^ (t1 >>> 15), t1 | 1);
+                                t1 ^= (t1 + Math.imul(t1 ^ (t1 >>> 7), t1 | 61)) | 0;
+                                const d1 = ((t1 ^ (t1 >>> 14)) >>> 0) / 4294967296;
+                                randA = (randA + 0x6d2b79f5) | 0;
+                                let t2 = randA;
+                                t2 = Math.imul(t2 ^ (t2 >>> 15), t2 | 1);
+                                t2 ^= (t2 + Math.imul(t2 ^ (t2 >>> 7), t2 | 61)) | 0;
+                                const d2 = ((t2 ^ (t2 >>> 14)) >>> 0) / 4294967296;
+                                const startPos = soa[o + 5];
+                                const destX = ((startPos >> 14) & 0x3fff) + Math.round(d1 * r2 - range);
+                                const destZ = (startPos & 0x3fff) + Math.round(d2 * r2 - range);
+                                if (destX !== x || destZ !== z) {
+                                    wp = ((destX & 0x3fff) << 14) | (destZ & 0x3fff);
+                                    soa[o + 2] = wp;
+                                }
+                            }
+                        } else if (Math.random() < 0.125) {
+                            const range = (meta >> 12) & 0x3ff;
+                            const r2 = range * 2;
+                            const startPos = soa[o + 5];
+                            const destX = ((startPos >> 14) & 0x3fff) + Math.round(Math.random() * r2 - range);
+                            const destZ = (startPos & 0x3fff) + Math.round(Math.random() * r2 - range);
+                            if (destX !== x || destZ !== z) {
+                                wp = ((destX & 0x3fff) << 14) | (destZ & 0x3fff);
+                                soa[o + 2] = wp;
+                            }
+                        }
+                    }
+
+                    if (wp !== -1) {
+                        const wpX = (wp >> 14) & 0x3fff;
+                        const wpZ = wp & 0x3fff;
+                        const dx = x === wpX ? 0 : x > wpX ? -1 : 1;
+                        const dz = z === wpZ ? 0 : z > wpZ ? -1 : 1;
+                        const level = (pos >>> 28) & 3;
+                        if (dx !== 0 || dz !== 0) {
+                            const dirCode = ((dx + 1) | ((dz + 1) << 2)) + 1;
+                            const zIdx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | (level << 22);
+                            const epSlot = ((zIdx & 0xff) | ((zIdx >>> 3) & 0xff00)) ^ ((zIdx >>> 8) & 0xf807);
+                            if (((meta >> 8) & 0xf) !== dirCode || (zoneEpochs[epSlot] | 0) !== soa[o + 3]) {
+                                this.stepSoaNpc(cache, i, nid, o);
+                            }
+                        } else {
+                            const occMask = soa[o + 7];
+                            if (occMask !== 0) {
+                                collisionFlags.ensureSquare(x, z, level, (meta & World.FAST_2X2) !== 0 ? 2 : 1, occMask);
+                            }
+                            soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | World.FAST_LAST_STEP_EQ_POS;
+                            soa[o + 2] = -1;
+                        }
+                    }
+                }
+
+                if (checkStuck) {
+                    if (fastRand) {
+                        simRandState[0] = randA >>> 0;
+                        simRandState[1] = randDraws >>> 0;
+                    }
+                    this.handleSoaStuckDue(cache[i], nid, o, meta, currentTick);
+                    if (fastRand) {
+                        randA = simRandState[0] | 0;
+                        randDraws = simRandState[1] | 0;
+                    }
+                }
+                continue;
+            }
+
+            if (fastRand) {
+                simRandState[0] = randA >>> 0;
+                simRandState[1] = randDraws >>> 0;
+            }
+            this.npcProcessCursor = nid;
+            this.runNpcTurnSafe(cache[i]);
+            if (collisionFlags.layoutVersion !== this.soaZoneLayoutVersion) {
+                soaZone.fill(undefined);
+                this.soaZoneLayoutVersion = collisionFlags.layoutVersion;
+            }
+            if (fastRand) {
+                randA = simRandState[0] | 0;
+                randDraws = simRandState[1] | 0;
+            }
+            if (npcs.getActiveVersion() !== v) {
+                if (fastRand) {
+                    simRandState[0] = randA >>> 0;
+                    simRandState[1] = randDraws >>> 0;
+                }
+                this.processRemainingNpcs(npcs, nid + 1, null);
+                return;
+            }
+        }
+        if (fastRand) {
+            simRandState[0] = randA >>> 0;
+            simRandState[1] = randDraws >>> 0;
+        }
+    }
+
+    // Returns 0 (stale bound refreshed), 1 (timer or non-full regen due -> demote & turn), 2 (stuckTeleTick due).
+    private checkSoaEventDue(meta: number, o: number, currentTick: number): number {
+        const soaCold = this.soaCold;
+        const t0 = soaCold[o];
+        const timerFire = (meta & World.FAST_HAS_TIMER) !== 0 ? t0 + (soaCold[o + 6] - soaCold[o + 5]) : 0x7fffffff;
+        const regenFire = (meta & World.FAST_STATS_FULL) === 0 ? t0 + Math.max(1, soaCold[o + 4] - soaCold[o + 3]) : 0x7fffffff;
+        if (currentTick >= timerFire || currentTick >= regenFire) {
+            return 1;
+        }
+        const stuckFire = soaCold[o + 7];
+        if (currentTick >= stuckFire) {
+            return 2;
+        }
+        this.soa[o + 4] = Math.min(timerFire, regenFire, stuckFire);
+        return 0;
+    }
+
+    private handleSoaStuckDue(npc: Npc, nid: number, o: number, meta: number, currentTick: number): void {
+        const soa = this.soa;
+        const soaCold = this.soaCold;
+        if (currentTick >= soaCold[o + 7]) {
+            if (soa[o + 1] !== soa[o + 5]) {
+                this.npcProcessCursor = nid + 1;
+                this.demoteNpcFast(npc);
+                this.runSoaTeleportSafe(npc);
+            } else {
+                const nextStuck = currentTick + 502;
+                soaCold[o + 7] = nextStuck;
+                const t0 = soaCold[o];
+                const timerFire = (meta & World.FAST_HAS_TIMER) !== 0 ? t0 + (soaCold[o + 6] - soaCold[o + 5]) : 0x7fffffff;
+                const regenFire = (meta & World.FAST_STATS_FULL) === 0 ? t0 + Math.max(1, soaCold[o + 4] - soaCold[o + 3]) : 0x7fffffff;
+                soa[o + 4] = Math.min(timerFire, regenFire, nextStuck);
+            }
+        } else {
+            const t0 = soaCold[o];
+            const timerFire = (meta & World.FAST_HAS_TIMER) !== 0 ? t0 + (soaCold[o + 6] - soaCold[o + 5]) : 0x7fffffff;
+            const regenFire = (meta & World.FAST_STATS_FULL) === 0 ? t0 + Math.max(1, soaCold[o + 4] - soaCold[o + 3]) : 0x7fffffff;
+            soa[o + 4] = Math.min(timerFire, regenFire, soaCold[o + 7]);
+        }
+    }
+
+    private stepSoaNpc(cache: Npc[], i: number, nid: number, o: number): void {
+        const soa = this.soa;
+        const soaZone = this.soaZone;
+        let meta = soa[o];
+        const pos = soa[o + 1];
+        const wp = soa[o + 2];
+        const x = (pos >> 14) & 0x3fff;
+        const z = pos & 0x3fff;
+        const level = (pos >>> 28) & 3;
+        const wpX = (wp >> 14) & 0x3fff;
+        const wpZ = wp & 0x3fff;
+        const dx = x === wpX ? 0 : x > wpX ? -1 : 1;
+        const dz = z === wpZ ? 0 : z > wpZ ? -1 : 1;
+        const dirCode = ((dx + 1) | ((dz + 1) << 2)) + 1;
+        const zIdx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | (level << 22);
+        const epSlot = ((zIdx & 0xff) | ((zIdx >>> 3) & 0xff00)) ^ ((zIdx >>> 8) & 0xf807);
+        const extraFlag = soa[o + 6];
+        const occMask = soa[o + 7];
+        const is2x2 = (meta & World.FAST_2X2) !== 0;
+        const nonNormal = (meta & World.FAST_STRATEGY_NON_NORMAL) !== 0;
+        const lx = x & 7;
+        const lz = z & 7;
+        const interior = is2x2
+            ? (dx < 0 ? lx - 1 : lx) >= 0 && (dx > 0 ? lx + 2 : lx + 1) <= 7 && (dz < 0 ? lz - 1 : lz) >= 0 && (dz > 0 ? lz + 2 : lz + 1) <= 7
+            : (((lx + dx) | (lz + dz)) & ~7) === 0;
+
+        let packed: number;
+        if (interior && !nonNormal) {
+            let zone = soaZone[nid];
+            if (zone === undefined) {
+                zone = collisionFlags.getZoneByIndex(zIdx);
+                if (zone !== undefined) soaZone[nid] = zone;
+            }
+            if (zone !== undefined) {
+                const zoneDirty = (meta & World.FAST_ZONE_DIRTY) !== 0;
+                packed = is2x2
+                    ? collisionFlags.step2x2NormalInZone(zone, lx, lz, dx, dz, extraFlag, occMask, zIdx, epSlot, zoneDirty)
+                    : collisionFlags.step1x1NormalInZone(zone, lx, lz, dx, dz, extraFlag, occMask, zIdx, epSlot, zoneDirty);
+                if ((packed & 16) !== 0) {
+                    meta |= World.FAST_ZONE_DIRTY;
+                    packed &= 15;
+                }
+            } else {
+                packed = is2x2
+                    ? collisionFlags.step2x2NormalAndOcc(level, x, z, dx, dz, extraFlag, occMask)
+                    : collisionFlags.step1x1NormalAndOcc(level, x, z, dx, dz, extraFlag, occMask);
+            }
+        } else {
+            packed = is2x2
+                ? nonNormal
+                    ? collisionFlags.step2x2StrategyAndOcc(level, x, z, dx, dz, extraFlag, occMask, ((meta >> 22) & 7) as CollisionType)
+                    : collisionFlags.step2x2NormalAndOcc(level, x, z, dx, dz, extraFlag, occMask)
+                : nonNormal
+                    ? collisionFlags.step1x1StrategyAndOcc(level, x, z, dx, dz, extraFlag, occMask, ((meta >> 22) & 7) as CollisionType)
+                    : collisionFlags.step1x1NormalAndOcc(level, x, z, dx, dz, extraFlag, occMask);
+        }
+
+        if (packed !== 5) {
+            const stepX = (packed & 3) - 1;
+            const stepZ = (packed >> 2) - 1;
+            const nx = x + stepX;
+            const nz = z + stepZ;
+            const crossed = !interior && ((x >> 3) !== (nx >> 3) || (z >> 3) !== (nz >> 3));
+            let nextMeta = (meta & ~(World.FAST_STUCK_DIR_MASK | World.FAST_LAST_STEP_EQ_POS)) | World.FAST_CLEANUP_PENDING;
+            if (crossed) {
+                nextMeta &= ~World.FAST_ZONE_DIRTY;
+                soaZone[nid] = undefined;
+            }
+            soa[o] = nextMeta;
+            soa[o + 1] = (nz & 0x3fff) | ((nx & 0x3fff) << 14) | (level << 28);
+            if (wpX === nx && wpZ === nz) {
+                soa[o + 2] = -1;
+            }
+            const currentTick = this.currentTick;
+            if ((meta & World.FAST_WANDER) !== 0) {
+                this.soaCold[o + 7] = currentTick + 501;
+            }
+            const npc = cache[i];
+            npc.x = nx;
+            npc.z = nz;
+            npc.lastStepX = x;
+            npc.lastStepZ = z;
+            if (crossed) {
+                this.gameMap.getZone(x, z, level).leave(npc);
+                this.gameMap.getZone(nx, nz, level).enter(npc);
+            }
+            const w = is2x2 ? 2 : 1;
+            npc.faceAngleX = ((nx + stepX) << 1) + w;
+            npc.faceAngleZ = ((nz + stepZ) << 1) + w;
+            npc.stepsTaken++;
+            npc.walkDir = World.SOA_FACE_LUT[(stepX + 1) + (stepZ + 1) * 3];
+            npc.lastMovement = currentTick + 1;
+            this.npcCleanupFlags[nid] = 1;
+            this.dirtyCleanupNpcsA.push(npc);
+        } else if (interior) {
+            soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | (dirCode << 8) | World.FAST_LAST_STEP_EQ_POS;
+            soa[o + 3] = collisionFlags.zoneEpochs[epSlot] | 0;
+        } else {
+            soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | World.FAST_LAST_STEP_EQ_POS;
+        }
+    }
+
+    private processRemainingNpcs(npcs: NpcList, startId: number, near: Set<number> | null): void {
+        const ids = npcs.getSlotIds();
+        for (let id = startId; id < ids.length; id++) {
+            const index = ids[id];
+            if (index === -1) {
+                continue;
+            }
+            const remaining = npcs[index];
+            if (typeof remaining === 'undefined') {
+                continue;
+            }
+            if (near !== null && !near.has(Math.floor(remaining.x / SIM_NPC_NEAR) * 65536 + Math.floor(remaining.z / SIM_NPC_NEAR))) {
+                continue;
+            }
+            this.npcProcessCursor = remaining.nid;
+            this.runNpcTurnSafe(remaining);
+        }
     }
 
     // - resume suspended script
@@ -1825,6 +2357,7 @@ class World {
                 npc.lastTickX = npc.x;
                 npc.lastTickZ = npc.z;
                 npc.stepsTaken = 0;
+                this.soa[nid << 3] &= 0x7fffffff;
             } else {
                 npc.resetEntity(false);
                 if (npc.target !== null || npc.faceEntity !== -1 || npc.masks !== 0) {
@@ -2030,6 +2563,7 @@ class World {
         if (!npc.isActive) {
             return;
         }
+        this.demoteNpcFast(npc);
 
         const zone = this.gameMap.getZone(npc.x, npc.z, npc.level);
         const adjustedDuration = this.scaleByPlayerCount(duration);
