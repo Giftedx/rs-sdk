@@ -364,6 +364,9 @@ export default class Npc extends PathingEntity {
         }
 
         World.markNpcCleanup(this, 2);
+        if (this.target instanceof Npc) {
+            World.syncNpcFromSoa(this.target);
+        }
 
         // Continue npc_delay'd script
         if (this.isActive) {

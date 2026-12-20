@@ -370,6 +370,7 @@ function buildBuckets(): void {
     activeNpcs = 0;
     for (const npc of World.npcs) {
         if (npc.isActive) {
+            World.syncNpcFromSoa(npc);
             activeNpcs++;
             addToBucket(npcBuckets, npcBucketKeys, bucketKey(npc.x, npc.z), npc);
         }

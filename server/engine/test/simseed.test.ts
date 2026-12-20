@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { simNpcHash } from '../src/simseed';
+import { simNpcHash, simNpcHashSoa } from '../src/simseed';
 import { NpcList } from '../src/engine/entity/EntityList';
 
 test('lockstep trace appends once per flush, reuses its descriptor and drains the last partial batch on exit', () => {
@@ -64,4 +64,34 @@ test('trace hash retains active slot order and the original arithmetic across ch
     check();
     list.reset();
     check();
+});
+
+test('simNpcHashSoa matches simNpcHash bit-for-bit across promoted and unpromoted NPCs including levels 0..3', () => {
+    const list = new NpcList(32);
+    const soa = new Int32Array(32 * 8);
+    const entries = [
+        { nid: 1, x: 3222, z: 3222, level: 0, promoted: true },
+        { nid: 4, x: 2662, z: 3305, level: 1, promoted: true },
+        { nid: 7, x: 12000, z: 10500, level: 2, promoted: false },
+        { nid: 15, x: 16383, z: 16383, level: 3, promoted: true },
+        { nid: 29, x: 0, z: 0, level: 0, promoted: true },
+    ];
+    for (const e of entries) {
+        list.set(e.nid, { nid: e.nid, x: e.x, z: e.z, level: e.level } as Parameters<NpcList['set']>[1]);
+        if (e.promoted) {
+            const o = e.nid << 3;
+            soa[o] = 1;
+            soa[o + 1] = (e.z & 0x3fff) | ((e.x & 0x3fff) << 14) | ((e.level & 3) << 28);
+        }
+    }
+    const snapshot = list.prepareActiveCache();
+    const ids = list.getActiveIds();
+    const expected = simNpcHash(snapshot);
+    expect(simNpcHashSoa(snapshot, ids, soa)).toBe(expected);
+
+    // Mutate lazy Npc.x/z on a promoted entry while keeping soa[o+1] authoritative: simNpcHashSoa must use soa[o+1].
+    const p1 = list.get(1)!;
+    p1.x = 1;
+    p1.z = 1;
+    expect(simNpcHashSoa(snapshot, ids, soa)).toBe(expected);
 });

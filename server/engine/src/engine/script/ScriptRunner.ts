@@ -170,6 +170,12 @@ export default class ScriptRunner {
         if (!state || !state.script || !state.script.info) {
             return ScriptState.ABORTED;
         }
+        if (state._activeNpc !== null) {
+            World.syncNpcFromSoa(state._activeNpc);
+        }
+        if (state._activeNpc2 !== null) {
+            World.syncNpcFromSoa(state._activeNpc2);
+        }
 
         try {
             if (state.execution !== ScriptState.RUNNING) {
