@@ -299,7 +299,11 @@ const NpcOps: CommandHandlers = {
     },
 
     [ScriptOpcode.NPC_TYPE]: state => {
-        state.pushInt(check(state.activeNpc.type, NpcTypeValid).id);
+        const type = state.activeNpc.type;
+        if (type < 0 || type >= NpcType.count) {
+            check(type, NpcTypeValid);
+        }
+        state.pushInt(type);
     },
 
     [ScriptOpcode.NPC_DAMAGE]: state => {

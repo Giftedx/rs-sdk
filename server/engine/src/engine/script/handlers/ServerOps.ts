@@ -100,12 +100,19 @@ const ServerOps: CommandHandlers = {
     },
 
     [ScriptOpcode.SPOTANIM_MAP]: state => {
-        const [spotanim, coord, height, delay] = state.popInts(4);
+        const delay = state.popInt();
+        const height = state.popInt();
+        const coord = state.popInt();
+        const spotanim = state.popInt();
 
-        const position: CoordGrid = check(coord, CoordValid);
-        const spotanimType: SpotanimType = check(spotanim, SpotAnimTypeValid);
+        if (coord < 0 || coord > 2147483647) {
+            check(coord, CoordValid);
+        }
+        if (spotanim < 0 || spotanim >= SpotanimType.count) {
+            check(spotanim, SpotAnimTypeValid);
+        }
 
-        World.animMap(position.level, position.x, position.z, spotanimType.id, height, delay);
+        World.animMap((coord >> 28) & 0x3, (coord >> 14) & 0x3fff, coord & 0x3fff, spotanim, height, delay);
     },
 
     [ScriptOpcode.DISTANCE]: state => {
@@ -118,10 +125,18 @@ const ServerOps: CommandHandlers = {
     },
 
     [ScriptOpcode.MOVECOORD]: state => {
-        const [coord, x, y, z] = state.popInts(4);
+        const dz = state.popInt();
+        const dy = state.popInt();
+        const dx = state.popInt();
+        const coord = state.popInt();
 
-        const position: CoordGrid = check(coord, CoordValid);
-        state.pushInt(CoordGrid.packCoord(position.level + y, position.x + x, position.z + z));
+        if (coord < 0 || coord > 2147483647) {
+            check(coord, CoordValid);
+        }
+        const level = ((coord >> 28) & 0x3) + dy;
+        const x = ((coord >> 14) & 0x3fff) + dx;
+        const z = (coord & 0x3fff) + dz;
+        state.pushInt(((z & 0x3fff) | ((x & 0x3fff) << 14) | ((level & 0x3) << 28)) | 0);
     },
 
     [ScriptOpcode.SEQLENGTH]: state => {
@@ -129,15 +144,27 @@ const ServerOps: CommandHandlers = {
     },
 
     [ScriptOpcode.COORDX]: state => {
-        state.pushInt(check(state.popInt(), CoordValid).x);
+        const coord = state.popInt();
+        if (coord < 0 || coord > 2147483647) {
+            check(coord, CoordValid);
+        }
+        state.pushInt((coord >> 14) & 0x3fff);
     },
 
     [ScriptOpcode.COORDY]: state => {
-        state.pushInt(check(state.popInt(), CoordValid).level);
+        const coord = state.popInt();
+        if (coord < 0 || coord > 2147483647) {
+            check(coord, CoordValid);
+        }
+        state.pushInt((coord >> 28) & 0x3);
     },
 
     [ScriptOpcode.COORDZ]: state => {
-        state.pushInt(check(state.popInt(), CoordValid).z);
+        const coord = state.popInt();
+        if (coord < 0 || coord > 2147483647) {
+            check(coord, CoordValid);
+        }
+        state.pushInt(coord & 0x3fff);
     },
 
     [ScriptOpcode.PLAYERCOUNT]: state => {
@@ -145,13 +172,19 @@ const ServerOps: CommandHandlers = {
     },
 
     [ScriptOpcode.MAP_BLOCKED]: state => {
-        const coord: CoordGrid = check(state.popInt(), CoordValid);
+        const coord = state.popInt();
+        if (coord < 0 || coord > 2147483647) {
+            check(coord, CoordValid);
+        }
+        const x = (coord >> 14) & 0x3fff;
+        const z = coord & 0x3fff;
+        const level = (coord >> 28) & 0x3;
 
-        if (!Environment.node.members && !World.gameMap.isFreeToPlay(coord.x, coord.z)) {
+        if (!Environment.node.members && !World.gameMap.isFreeToPlay(x, z)) {
             state.pushInt(1);
             return;
         }
-        state.pushInt(isMapBlocked(coord.x, coord.z, coord.level) ? 1 : 0);
+        state.pushInt(isMapBlocked(x, z, level) ? 1 : 0);
     },
 
     [ScriptOpcode.MAP_INDOORS]: state => {

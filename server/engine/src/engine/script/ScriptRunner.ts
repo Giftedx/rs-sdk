@@ -188,123 +188,7 @@ export default class ScriptRunner {
                 start = performance.now() * 1000;
             }
 
-            const table = ScriptRunner.HANDLERS_TABLE;
-            const intStack = state.intStack;
-            let script = state.script;
-            let opcodes = script.opcodes;
-            let intOperands = script.intOperands;
-            let pc = state.pc;
-
-            while (state.execution === ScriptState.RUNNING) {
-                if (pc >= opcodes.length || pc < -1) {
-                    state.pc = pc;
-                    throw new Error('Invalid program counter: ' + pc + ', max expected: ' + opcodes.length);
-                }
-
-                if (state.opcount > 500_000) {
-                    state.pc = pc;
-                    throw new Error('Too many instructions');
-                }
-
-                state.opcount++;
-
-                const opcode = opcodes[++pc];
-                switch (opcode) {
-                    case ScriptOpcode.PUSH_CONSTANT_INT:
-                        intStack[state.isp++] = intOperands[pc] | 0;
-                        break;
-                    case ScriptOpcode.PUSH_INT_LOCAL:
-                        intStack[state.isp++] = (state.intLocals[intOperands[pc]] ?? 0) | 0;
-                        break;
-                    case ScriptOpcode.POP_INT_LOCAL: {
-                        const v = intStack[--state.isp];
-                        state.intLocals[intOperands[pc]] = v ? (v | 0) : 0;
-                        break;
-                    }
-                    case ScriptOpcode.BRANCH:
-                        pc += intOperands[pc];
-                        break;
-                    case ScriptOpcode.BRANCH_EQUALS: {
-                        const b = (intStack[--state.isp] ?? 0) | 0;
-                        const a = (intStack[--state.isp] ?? 0) | 0;
-                        if (a === b) pc += intOperands[pc];
-                        break;
-                    }
-                    case ScriptOpcode.BRANCH_NOT: {
-                        const b = (intStack[--state.isp] ?? 0) | 0;
-                        const a = (intStack[--state.isp] ?? 0) | 0;
-                        if (a !== b) pc += intOperands[pc];
-                        break;
-                    }
-                    case ScriptOpcode.BRANCH_LESS_THAN: {
-                        const b = (intStack[--state.isp] ?? 0) | 0;
-                        const a = (intStack[--state.isp] ?? 0) | 0;
-                        if (a < b) pc += intOperands[pc];
-                        break;
-                    }
-                    case ScriptOpcode.BRANCH_GREATER_THAN: {
-                        const b = (intStack[--state.isp] ?? 0) | 0;
-                        const a = (intStack[--state.isp] ?? 0) | 0;
-                        if (a > b) pc += intOperands[pc];
-                        break;
-                    }
-                    case ScriptOpcode.BRANCH_LESS_THAN_OR_EQUALS: {
-                        const b = (intStack[--state.isp] ?? 0) | 0;
-                        const a = (intStack[--state.isp] ?? 0) | 0;
-                        if (a <= b) pc += intOperands[pc];
-                        break;
-                    }
-                    case ScriptOpcode.BRANCH_GREATER_THAN_OR_EQUALS: {
-                        const b = (intStack[--state.isp] ?? 0) | 0;
-                        const a = (intStack[--state.isp] ?? 0) | 0;
-                        if (a >= b) pc += intOperands[pc];
-                        break;
-                    }
-                    case ScriptOpcode.POP_INT_DISCARD:
-                        state.isp--;
-                        break;
-                    case ScriptOpcode.ADD: {
-                        const b = (intStack[--state.isp] ?? 0) | 0;
-                        const a = (intStack[--state.isp] ?? 0) | 0;
-                        intStack[state.isp++] = (a + b) | 0;
-                        break;
-                    }
-                    case ScriptOpcode.SUB: {
-                        const b = (intStack[--state.isp] ?? 0) | 0;
-                        const a = (intStack[--state.isp] ?? 0) | 0;
-                        intStack[state.isp++] = (a - b) | 0;
-                        break;
-                    }
-                    case ScriptOpcode.RETURN:
-                        if (state.fp === 0) {
-                            state.pc = pc;
-                            state.execution = ScriptState.FINISHED;
-                        } else {
-                            state.popFrame();
-                            script = state.script;
-                            opcodes = script.opcodes;
-                            intOperands = script.intOperands;
-                            pc = state.pc;
-                        }
-                        break;
-                    default: {
-                        state.pc = pc;
-                        const handler = table[opcode];
-                        if (!handler) {
-                            throw new Error(`Unhandled command ${ScriptOpcodeNameMap.get(opcode) ?? opcode}`);
-                        }
-                        handler(state);
-                        pc = state.pc;
-                        if (state.script !== script) {
-                            script = state.script;
-                            opcodes = script.opcodes;
-                            intOperands = script.intOperands;
-                        }
-                        break;
-                    }
-                }
-            }
-            state.pc = pc;
+            ScriptRunner.runLoop(state);
 
             if (Environment.node.debugProfile) {
                 const time: number = (performance.now() * 1000 - start) | 0;
@@ -380,5 +264,142 @@ export default class ScriptRunner {
         }
 
         return state.execution;
+    }
+
+    private static runLoop(state: ScriptState): void {
+        const table = ScriptRunner.HANDLERS_TABLE;
+        const intStack = state.intStack;
+        let script = state.script;
+        let opcodes = script.opcodes;
+        let intOperands = script.intOperands;
+        let intLocals = state.intLocals;
+        let pc = state.pc;
+        let isp = state.isp;
+        let opcount = state.opcount;
+
+        while (state.execution === ScriptState.RUNNING) {
+            if (pc >= opcodes.length || pc < -1) {
+                state.pc = pc;
+                state.isp = isp;
+                state.opcount = opcount;
+                throw new Error('Invalid program counter: ' + pc + ', max expected: ' + opcodes.length);
+            }
+
+            if (opcount > 500_000) {
+                state.pc = pc;
+                state.isp = isp;
+                state.opcount = opcount;
+                throw new Error('Too many instructions');
+            }
+
+            opcount++;
+
+            const opcode = opcodes[++pc];
+            switch (opcode) {
+                case ScriptOpcode.PUSH_CONSTANT_INT:
+                    intStack[isp++] = intOperands[pc] | 0;
+                    break;
+                case ScriptOpcode.PUSH_INT_LOCAL:
+                    intStack[isp++] = (intLocals[intOperands[pc]] ?? 0) | 0;
+                    break;
+                case ScriptOpcode.POP_INT_LOCAL: {
+                    const v = intStack[--isp];
+                    intLocals[intOperands[pc]] = v ? (v | 0) : 0;
+                    break;
+                }
+                case ScriptOpcode.BRANCH:
+                    pc += intOperands[pc];
+                    break;
+                case ScriptOpcode.BRANCH_EQUALS: {
+                    const b = (intStack[--isp] ?? 0) | 0;
+                    const a = (intStack[--isp] ?? 0) | 0;
+                    if (a === b) pc += intOperands[pc];
+                    break;
+                }
+                case ScriptOpcode.BRANCH_NOT: {
+                    const b = (intStack[--isp] ?? 0) | 0;
+                    const a = (intStack[--isp] ?? 0) | 0;
+                    if (a !== b) pc += intOperands[pc];
+                    break;
+                }
+                case ScriptOpcode.BRANCH_LESS_THAN: {
+                    const b = (intStack[--isp] ?? 0) | 0;
+                    const a = (intStack[--isp] ?? 0) | 0;
+                    if (a < b) pc += intOperands[pc];
+                    break;
+                }
+                case ScriptOpcode.BRANCH_GREATER_THAN: {
+                    const b = (intStack[--isp] ?? 0) | 0;
+                    const a = (intStack[--isp] ?? 0) | 0;
+                    if (a > b) pc += intOperands[pc];
+                    break;
+                }
+                case ScriptOpcode.BRANCH_LESS_THAN_OR_EQUALS: {
+                    const b = (intStack[--isp] ?? 0) | 0;
+                    const a = (intStack[--isp] ?? 0) | 0;
+                    if (a <= b) pc += intOperands[pc];
+                    break;
+                }
+                case ScriptOpcode.BRANCH_GREATER_THAN_OR_EQUALS: {
+                    const b = (intStack[--isp] ?? 0) | 0;
+                    const a = (intStack[--isp] ?? 0) | 0;
+                    if (a >= b) pc += intOperands[pc];
+                    break;
+                }
+                case ScriptOpcode.POP_INT_DISCARD:
+                    isp--;
+                    break;
+                case ScriptOpcode.ADD: {
+                    const b = (intStack[--isp] ?? 0) | 0;
+                    const a = (intStack[--isp] ?? 0) | 0;
+                    intStack[isp++] = (a + b) | 0;
+                    break;
+                }
+                case ScriptOpcode.SUB: {
+                    const b = (intStack[--isp] ?? 0) | 0;
+                    const a = (intStack[--isp] ?? 0) | 0;
+                    intStack[isp++] = (a - b) | 0;
+                    break;
+                }
+                case ScriptOpcode.RETURN:
+                    if (state.fp === 0) {
+                        state.pc = pc;
+                        state.isp = isp;
+                        state.opcount = opcount;
+                        state.execution = ScriptState.FINISHED;
+                    } else {
+                        state.popFrame();
+                        script = state.script;
+                        opcodes = script.opcodes;
+                        intOperands = script.intOperands;
+                        intLocals = state.intLocals;
+                        pc = state.pc;
+                    }
+                    break;
+                default: {
+                    state.pc = pc;
+                    state.isp = isp;
+                    state.opcount = opcount;
+                    const handler = table[opcode];
+                    if (!handler) {
+                        throw new Error(`Unhandled command ${ScriptOpcodeNameMap.get(opcode) ?? opcode}`);
+                    }
+                    handler(state);
+                    pc = state.pc;
+                    isp = state.isp;
+                    opcount = state.opcount;
+                    intLocals = state.intLocals;
+                    if (state.script !== script) {
+                        script = state.script;
+                        opcodes = script.opcodes;
+                        intOperands = script.intOperands;
+                    }
+                    break;
+                }
+            }
+        }
+        state.pc = pc;
+        state.isp = isp;
+        state.opcount = opcount;
     }
 }

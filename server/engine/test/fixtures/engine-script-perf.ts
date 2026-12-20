@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import World from '../../src/engine/World';
 import DbTableIndex from '../../src/cache/config/DbTableIndex';
 import ScriptFile from '../../src/engine/script/ScriptFile';
+import ScriptProvider from '../../src/engine/script/ScriptProvider';
 import { ScriptOpcode } from '../../src/engine/script/ScriptOpcode';
 import ScriptRunner from '../../src/engine/script/ScriptRunner';
 import ScriptState from '../../src/engine/script/ScriptState';
@@ -534,5 +535,282 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
         World.npcs.remove(nid);
         npc.cleanup();
         collisionFlags.deallocateIfPresent(sx, sz, 0);
+    }
+});
+
+test('World SoA promotes 3x3 and 4x4 NPCs with exact faceAngle, moveSquare occupancy, stuck-epoch invalidation, and animMap proximity skip', () => {
+    if (NpcType.count === 0) {
+        World.reload();
+    }
+    let type3Id = -1;
+    let type4Id = -1;
+    for (let id = 0; id < NpcType.count; id++) {
+        const t = NpcType.get(id);
+        if (!t || t.moverestrict !== 0 || t.defaultmode !== NpcMode.WANDER || t.wanderrange <= 0 || t.timer > 0) continue;
+        if (type3Id === -1 && t.size === 3) type3Id = id;
+        if (type4Id === -1 && t.size === 4) type4Id = id;
+        if (type3Id !== -1 && type4Id !== -1) break;
+    }
+    expect(type3Id).toBeGreaterThanOrEqual(0);
+    expect(type4Id).toBeGreaterThanOrEqual(0);
+
+    const w = World as unknown as {
+        processNpcs(): void;
+        processCleanup(): void;
+        npcProcessCursor: number;
+        zonesTracking: Set<unknown>;
+    };
+    const sx = 3528; // lx = 0
+    const sz = 3528; // lz = 0
+    collisionFlags.allocateIfAbsent(sx, sz, 0);
+    collisionFlags.allocateIfAbsent(sx + 8, sz, 0);
+    // Block east edge of 3x3 at (sx+3, sz..sz+2) first, then open it.
+    collisionFlags.add(sx + 3, sz, 0, CollisionFlag.LOC);
+
+    const nid3 = 15901;
+    const nid4 = 15902;
+    const npc3 = new Npc(0, sx, sz, 3, 3, EntityLifeCycle.RESPAWN, nid3, type3Id, BlockWalk.NPC);
+    const npc4 = new Npc(0, sx + 8, sz, 4, 4, EntityLifeCycle.RESPAWN, nid4, type4Id, BlockWalk.NPC);
+
+    const origRand = Math.random;
+    try {
+        World.addNpc(npc3, -1, true);
+        World.addNpc(npc4, -1, true);
+        Math.random = () => 0.99;
+
+        // Tick 199 clears spawn tele flag; tick 200 promotes both 3x3 and 4x4 NPCs into SoA while idle (when SIM_NPC_NEAR is off).
+        const nearMode = Number(process.env.SIM_NPC_NEAR ?? 0) > 0;
+        if (!nearMode) {
+            World.currentTick = 199;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid3)).toBe(false);
+            expect(World.isNpcFastPromoted(nid4)).toBe(false);
+
+            World.currentTick = 200;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid3)).toBe(true);
+            expect(World.isNpcFastPromoted(nid4)).toBe(true);
+
+            // Tick 201: trigger SoA wander east for both npc3 (blocked by LOC at sx+3,sz -> caches interior stuck epoch)
+            // and npc4 (steps east sx+8 -> sx+9 purely through stepSoaLargeNpc).
+            let rCall = 0;
+            Math.random = () => {
+                const c = rCall++;
+                if (c === 0 || c === 3) return 0.01; // < 0.125 triggers wander for npc3 then npc4
+                if (c === 1 || c === 4) return 1.0;  // destX = startX + wanderRange (> x)
+                if (c === 2 || c === 5) return 0.5;  // destZ = startZ
+                return 0.99;
+            };
+            World.currentTick = 201;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            Math.random = () => 0.99;
+            World.syncNpcFromSoa(npc4);
+            expect(npc4.x).toBe(sx + 9);
+            expect(npc4.faceAngleX).toBe(((sx + 10) << 1) + 4);
+            expect(npc4.faceAngleZ).toBe((sz << 1) + 4);
+            // Verify 4x4 occupancy moved cleanly: old west column cleared, new east column set.
+            expect(collisionFlags.get(sx + 8, sz, 0) & CollisionFlag.NPC_OCC).toBe(0);
+            expect(collisionFlags.get(sx + 12, sz + 3, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+            w.processCleanup();
+            World.syncNpcFromSoa(npc3);
+            expect(npc3.x).toBe(sx);
+            expect(World.isNpcFastPromoted(nid3)).toBe(true);
+            expect(World.isNpcFastPromoted(nid4)).toBe(true);
+
+            // Remove east LOC -> bumps zoneEpoch -> tick 202 MUST immediately step npc3 east (sx -> sx+1) with faceAngle + 3!
+            collisionFlags.remove(sx + 3, sz, 0, CollisionFlag.LOC);
+            World.currentTick = 202;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            World.syncNpcFromSoa(npc3);
+            expect(npc3.x).toBe(sx + 1);
+            expect(npc3.faceAngleX).toBe(((sx + 2) << 1) + 3);
+            expect(collisionFlags.get(sx, sz, 0) & CollisionFlag.NPC_OCC).toBe(0);
+            expect(collisionFlags.get(sx + 3, sz + 2, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+            w.processCleanup();
+        }
+
+        // animMap & mapProjAnim proximity skip: when no player is near (3528, 3528, 0), zone must NOT become tracked.
+        const zone = World.gameMap.getZone(sx, sz, 0);
+        w.zonesTracking.delete(zone);
+        World.animMap(0, sx, sz, 100, 0, 0);
+        World.mapProjAnim(0, sx, sz, sx + 2, sz, 0, 100, 30, 30, 0, 20, 10, 0);
+        expect(w.zonesTracking.has(zone)).toBe(false);
+
+        // Place a player inside the zone -> animMap & mapProjAnim MUST track the zone and queue events.
+        const p = new Player('animtester', toBase37('animtester'), 0n);
+        p.x = sx;
+        p.z = sz;
+        p.level = 0;
+        p.slot = 2;
+        p.isActive = true;
+        const prevSlot = World.players[p.slot];
+        World.players[p.slot] = p;
+        World.playerLoop.add(2n, p);
+        try {
+            World.animMap(0, sx, sz, 100, 0, 0);
+            expect(w.zonesTracking.has(zone)).toBe(true);
+            w.zonesTracking.delete(zone);
+            World.mapProjAnim(0, sx, sz, sx + 2, sz, 0, 100, 30, 30, 0, 20, 10, 0);
+            expect(w.zonesTracking.has(zone)).toBe(true);
+        } finally {
+            p.unlink();
+            if (prevSlot === undefined) delete World.players[p.slot];
+            else World.players[p.slot] = prevSlot;
+            w.zonesTracking.delete(zone);
+        }
+    } finally {
+        Math.random = origRand;
+        World.removeNpc(npc3, -1);
+        World.removeNpc(npc4, -1);
+        World.npcs.remove(nid3);
+        World.npcs.remove(nid4);
+        npc3.cleanup();
+        npc4.cleanup();
+        collisionFlags.deallocateIfPresent(sx, sz, 0);
+        collisionFlags.deallocateIfPresent(sx + 8, sz, 0);
+    }
+});
+
+test('ScriptRunner recursive GOSUB_WITH_PARAMS, zero-alloc coord/NPC opcodes, and 1-tile-edge moveSquare(size>=3) preserve exact semantics', () => {
+    if (NpcType.count === 0) {
+        World.reload();
+    }
+
+    // 1. Recursive GOSUB_WITH_PARAMS (sum(n) = n + sum(n - 1)): verifies intLocals updates on same-script recursion
+    // and stringLocalPool clears popped frames without retaining references.
+    const recId = 99991;
+    const recScript = makeSyntheticScript(
+        recId,
+        [
+            ScriptOpcode.PUSH_INT_LOCAL,          // 0: n
+            ScriptOpcode.PUSH_CONSTANT_INT,       // 1: 0
+            ScriptOpcode.BRANCH_GREATER_THAN,     // 2: if n > 0 goto 5
+            ScriptOpcode.PUSH_CONSTANT_INT,       // 3: 0
+            ScriptOpcode.RETURN,                  // 4: return 0
+            ScriptOpcode.PUSH_INT_LOCAL,          // 5: n
+            ScriptOpcode.PUSH_INT_LOCAL,          // 6: n
+            ScriptOpcode.PUSH_CONSTANT_INT,       // 7: 1
+            ScriptOpcode.SUB,                     // 8: n - 1
+            ScriptOpcode.GOSUB_WITH_PARAMS,       // 9: sum(n - 1)
+            ScriptOpcode.ADD,                     // 10: n + sum(n - 1)
+            ScriptOpcode.RETURN,                  // 11
+        ],
+        [0, 0, 2, 0, 0, 0, 0, 1, 0, recId, 0, 0],
+        1,
+        1
+    );
+    const scripts = (ScriptProvider as unknown as { scripts: ScriptFile[] }).scripts;
+    const prevRec = scripts[recId];
+    scripts[recId] = recScript;
+    try {
+        const s = ScriptRunner.init(recScript, null, null, [10]);
+        expect(ScriptRunner.execute(s)).toBe(ScriptState.FINISHED);
+        expect(s.popInt()).toBe(55);
+        ScriptRunner.release(s);
+    } finally {
+        if (prevRec === undefined) delete scripts[recId];
+        else scripts[recId] = prevRec;
+    }
+
+    // 2. Zero-alloc MOVECOORD / COORDX / COORDY / COORDZ / MAP_BLOCKED / NPC_TYPE + validator errors.
+    const baseCoord = CoordGrid.packCoord(1, 3200, 3400);
+    const coordScript = makeSyntheticScript(
+        99992,
+        [
+            ScriptOpcode.PUSH_INT_LOCAL,     // 0: coord
+            ScriptOpcode.PUSH_CONSTANT_INT,  // 1: dx = 5
+            ScriptOpcode.PUSH_CONSTANT_INT,  // 2: dy = 1
+            ScriptOpcode.PUSH_CONSTANT_INT,  // 3: dz = -3
+            ScriptOpcode.MOVECOORD,          // 4
+            ScriptOpcode.POP_INT_LOCAL,      // 5: local[1] = moved
+            ScriptOpcode.PUSH_INT_LOCAL,     // 6
+            ScriptOpcode.COORDX,             // 7
+            ScriptOpcode.PUSH_INT_LOCAL,     // 8
+            ScriptOpcode.COORDY,             // 9
+            ScriptOpcode.PUSH_INT_LOCAL,     // 10
+            ScriptOpcode.COORDZ,             // 11
+            ScriptOpcode.PUSH_INT_LOCAL,     // 12
+            ScriptOpcode.MAP_BLOCKED,        // 13
+            ScriptOpcode.NPC_TYPE,           // 14
+            ScriptOpcode.RETURN,             // 15
+        ],
+        [0, 5, 1, -3, 0, 1, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0],
+        2,
+        1
+    );
+    collisionFlags.add(3205, 3397, 2, CollisionFlag.LOC);
+    try {
+        const probeNpc = new Npc(0, 3200, 3400, 1, 1, EntityLifeCycle.RESPAWN, 15905, 0, BlockWalk.NPC);
+        const sCoord = ScriptRunner.init(coordScript, null, probeNpc, [baseCoord]);
+        expect(ScriptRunner.execute(sCoord)).toBe(ScriptState.FINISHED);
+        expect(sCoord.popInt()).toBe(0);    // NPC_TYPE
+        expect(sCoord.popInt()).toBe(1);    // MAP_BLOCKED (LOC on level 2)
+        expect(sCoord.popInt()).toBe(3397); // COORDZ
+        expect(sCoord.popInt()).toBe(2);    // COORDY
+        expect(sCoord.popInt()).toBe(3205); // COORDX
+        ScriptRunner.release(sCoord);
+
+        collisionFlags.remove(3205, 3397, 2, CollisionFlag.LOC);
+        const sCoordOpen = ScriptRunner.init(coordScript, null, probeNpc, [baseCoord]);
+        expect(ScriptRunner.execute(sCoordOpen)).toBe(ScriptState.FINISHED);
+        expect(sCoordOpen.popInt()).toBe(0); // NPC_TYPE
+        expect(sCoordOpen.popInt()).toBe(0); // MAP_BLOCKED (open)
+        ScriptRunner.release(sCoordOpen);
+
+        // Invalid coord (-1) must still abort cleanly via CoordValid.
+        const origError = console.error;
+        console.error = () => {};
+        try {
+            const sBad = ScriptRunner.init(coordScript, null, probeNpc, [-1]);
+            expect(ScriptRunner.execute(sBad)).toBe(ScriptState.ABORTED);
+            ScriptRunner.release(sBad);
+        } finally {
+            console.error = origError;
+        }
+    } finally {
+        collisionFlags.deallocateIfPresent(3205, 3397, 2);
+    }
+
+    // 3. 1-tile-cardinal-edge moveSquare(size=3,4) across zone borders (+x, -x, +z, -z).
+    const bx = 3534; // lx = 6, so 4x4 straddles east border into 3536..3537
+    const bz = 3534; // lz = 6, so 4x4 straddles north border into 3536..3537
+    const zones = [
+        [bx, bz], [bx + 8, bz], [bx, bz + 8], [bx + 8, bz + 8]
+    ] as const;
+    try {
+        for (const [zx, zz] of zones) collisionFlags.allocateIfAbsent(zx, zz, 0);
+        collisionFlags.changeNpc(bx, bz, 0, 4, true);
+        // Step +1 east (bx -> bx+1)
+        collisionFlags.moveSquare(bx, bz, 0, bx + 1, bz, 0, 4, CollisionFlag.NPC_OCC);
+        for (let dz = 0; dz < 4; dz++) {
+            expect(collisionFlags.get(bx, bz + dz, 0) & CollisionFlag.NPC_OCC).toBe(0);
+            expect(collisionFlags.get(bx + 1, bz + dz, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+            expect(collisionFlags.get(bx + 4, bz + dz, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+        }
+        // Step +1 north (bz -> bz+1)
+        collisionFlags.moveSquare(bx + 1, bz, 0, bx + 1, bz + 1, 0, 4, CollisionFlag.NPC_OCC);
+        for (let dx = 0; dx < 4; dx++) {
+            expect(collisionFlags.get(bx + 1 + dx, bz, 0) & CollisionFlag.NPC_OCC).toBe(0);
+            expect(collisionFlags.get(bx + 1 + dx, bz + 1, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+            expect(collisionFlags.get(bx + 1 + dx, bz + 4, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+        }
+        // Step -1 west (bx+1 -> bx) and -1 south (bz+1 -> bz)
+        collisionFlags.moveSquare(bx + 1, bz + 1, 0, bx, bz + 1, 0, 4, CollisionFlag.NPC_OCC);
+        collisionFlags.moveSquare(bx, bz + 1, 0, bx, bz, 0, 4, CollisionFlag.NPC_OCC);
+        for (let dx = 0; dx < 4; dx++) {
+            for (let dz = 0; dz < 4; dz++) {
+                expect(collisionFlags.get(bx + dx, bz + dz, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+            }
+            expect(collisionFlags.get(bx + dx, bz + 4, 0) & CollisionFlag.NPC_OCC).toBe(0);
+            expect(collisionFlags.get(bx + 4, bz + dx, 0) & CollisionFlag.NPC_OCC).toBe(0);
+        }
+    } finally {
+        for (const [zx, zz] of zones) collisionFlags.deallocateIfPresent(zx, zz, 0);
     }
 });
