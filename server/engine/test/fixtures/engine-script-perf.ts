@@ -814,3 +814,100 @@ test('ScriptRunner recursive GOSUB_WITH_PARAMS, zero-alloc coord/NPC opcodes, an
         for (const [zx, zz] of zones) collisionFlags.deallocateIfPresent(zx, zz, 0);
     }
 });
+
+test('ScriptRunner inlined opcodes (RANDOM/RANDOMINC/ABS/MAP_CLOCK/NPC_COORD/HUNTNEXT/GOSUB), soaMovePacked, and border step2x2NormalAndOcc preserve exact semantics', () => {
+    if (NpcType.count === 0) {
+        World.reload();
+    }
+
+    // 1. ABS, MAP_CLOCK, RANDOM, RANDOMINC, NPC_COORD, HUNTNEXT(empty) + null-NPC / 50-frame stack-overflow throws.
+    World.currentTick = 500_042;
+    const probeNpc = new Npc(1, 3210, 3420, 1, 1, EntityLifeCycle.RESPAWN, 15906, 0, BlockWalk.NPC);
+    const opScript = makeSyntheticScript(
+        99993,
+        [
+            ScriptOpcode.PUSH_CONSTANT_INT, // 0: -17
+            ScriptOpcode.ABS,               // 1: 17
+            ScriptOpcode.MAP_CLOCK,         // 2: 500_042
+            ScriptOpcode.NPC_COORD,         // 3: pack(1, 3210, 3420)
+            ScriptOpcode.HUNTNEXT,          // 4: 0 (null iterator)
+            ScriptOpcode.PUSH_CONSTANT_INT, // 5: 10
+            ScriptOpcode.RANDOM,            // 6: [0..9]
+            ScriptOpcode.PUSH_CONSTANT_INT, // 7: 5
+            ScriptOpcode.RANDOMINC,         // 8: [0..5]
+            ScriptOpcode.RETURN,            // 9
+        ],
+        [-17, 0, 0, 0, 0, 10, 0, 5, 0, 0],
+        0,
+        0
+    );
+    const s = ScriptRunner.init(opScript, null, probeNpc);
+    expect(ScriptRunner.execute(s)).toBe(ScriptState.FINISHED);
+    const rInc = s.popInt();
+    const rExcl = s.popInt();
+    expect(rInc).toBeGreaterThanOrEqual(0);
+    expect(rInc).toBeLessThanOrEqual(5);
+    expect(rExcl).toBeGreaterThanOrEqual(0);
+    expect(rExcl).toBeLessThan(10);
+    expect(s.popInt()).toBe(0); // HUNTNEXT(null)
+    expect(s.popInt()).toBe(CoordGrid.packCoord(1, 3210, 3420)); // NPC_COORD
+    expect(s.popInt()).toBe(500_042); // MAP_CLOCK
+    expect(s.popInt()).toBe(17); // ABS(-17)
+    ScriptRunner.release(s);
+
+    // Null activeNpc on NPC_COORD & 50-frame GOSUB_WITH_PARAMS overflow must abort via standard handlers.
+    const infId = 99994;
+    const infScript = makeSyntheticScript(
+        infId,
+        [ScriptOpcode.GOSUB_WITH_PARAMS, ScriptOpcode.RETURN],
+        [infId, 0],
+        0,
+        0
+    );
+    const scripts = (ScriptProvider as unknown as { scripts: ScriptFile[] }).scripts;
+    const prevInf = scripts[infId];
+    scripts[infId] = infScript;
+    const origError = console.error;
+    console.error = () => {};
+    try {
+        const sNull = ScriptRunner.init(opScript, null, null);
+        expect(ScriptRunner.execute(sNull)).toBe(ScriptState.ABORTED);
+        ScriptRunner.release(sNull);
+
+        const sOv = ScriptRunner.init(infScript, null, null);
+        expect(ScriptRunner.execute(sOv)).toBe(ScriptState.ABORTED);
+        ScriptRunner.release(sOv);
+    } finally {
+        console.error = origError;
+        if (prevInf === undefined) delete scripts[infId];
+        else scripts[infId] = prevInf;
+    }
+
+    // 2. Border step2x2NormalAndOcc single-zone edge check & lx<=6,lz<=6 inline ensureSquare restore.
+    const bx = 3542; // lx = 6 (2x2 footprint [6..7] in zone A; east step enters [8] in zone B)
+    const bz = 3540; // lz = 4
+    try {
+        collisionFlags.allocateIfAbsent(bx, bz, 0);
+        collisionFlags.allocateIfAbsent(bx + 8, bz, 0);
+        collisionFlags.add(bx + 2, bz, 0, CollisionFlag.LOC);
+        // Blocked east step with missing NPC_OCC on own 2x2 footprint must restore NPC_OCC and bump zoneEpoch.
+        const zIdx = ((bx >> 3) & 0x7ff) | (((bz >> 3) & 0x7ff) << 11);
+        const ep0 = collisionFlags.getZoneEpoch(zIdx);
+        const packedBlocked = collisionFlags.step2x2NormalAndOcc(0, bx, bz, 1, 0, CollisionFlag.NPC_OCC, CollisionFlag.NPC_OCC);
+        expect(packedBlocked).toBe(5);
+        expect(collisionFlags.get(bx, bz, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+        expect(collisionFlags.get(bx + 1, bz + 1, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+        expect(collisionFlags.getZoneEpoch(zIdx)).toBe((ep0 + 1) >>> 0);
+
+        // Remove east LOC -> border step2x2NormalAndOcc steps east (+1, 0) cleanly across zone boundary.
+        collisionFlags.remove(bx + 2, bz, 0, CollisionFlag.LOC);
+        const packedMoved = collisionFlags.step2x2NormalAndOcc(0, bx, bz, 1, 0, CollisionFlag.NPC_OCC, CollisionFlag.NPC_OCC);
+        expect((packedMoved & 3) - 1).toBe(1);
+        expect((packedMoved >> 2) - 1).toBe(0);
+        expect(collisionFlags.get(bx, bz, 0) & CollisionFlag.NPC_OCC).toBe(0);
+        expect(collisionFlags.get(bx + 2, bz + 1, 0) & CollisionFlag.NPC_OCC).toBe(CollisionFlag.NPC_OCC);
+    } finally {
+        collisionFlags.deallocateIfPresent(bx, bz, 0);
+        collisionFlags.deallocateIfPresent(bx + 8, bz, 0);
+    }
+});

@@ -241,9 +241,9 @@ class World {
     // Direct cached CollisionEngine 8x8 zone Uint32Array for each promoted NPC's current zone.
     // Eliminates the 2-level 26 MB CollisionEngine.pages[hi][lo] lookup on ~92% of steps.
     private readonly soaZone: (Uint32Array | undefined)[] = new Array(World.NPCS);
-    // Lazy Npc-object sync metadata for promoted NPCs that stepped in SoA without touching Npc heap objects.
-    private readonly soaMoveTick: Int32Array = new Int32Array(World.NPCS);
-    private readonly soaMoveDir: Uint8Array = new Uint8Array(World.NPCS);
+    // Lazy Npc-object sync metadata for promoted NPCs: packed (moveTick << 4) | dirIdx.
+    // Valid for ticks 0..134,217,727 (~2.5 years continuous uptime); initialized to -0x7ffffff0 on promote.
+    private readonly soaMovePacked: Int32Array = new Int32Array(World.NPCS);
     private afterCleanup: boolean = false;
     private soaZoneLayoutVersion: number = -1;
     private soaDirtyVersion: number = -1;
@@ -476,7 +476,7 @@ class World {
         this.soaCold[o + 5] = npc.timerClock;
         this.soaCold[o + 6] = npc.timerInterval;
         this.soaCold[o + 7] = stuckFire;
-        this.soaMoveTick[nid] = -0x3fffffff;
+        this.soaMovePacked[nid] = -0x7ffffff0;
         const zIdx = ((npc.x >> 3) & 0x7ff) | (((npc.z >> 3) & 0x7ff) << 11) | ((npc.level & 3) << 22);
         this.soaZone[nid] = collisionFlags.getZoneByIndex(zIdx);
     }
@@ -501,13 +501,14 @@ class World {
             return;
         }
         this.soa[o] = meta & ~(World.FAST_NPC_DIRTY | World.FAST_LAST_STEP_EQ_POS);
-        const dirIdx = this.soaMoveDir[nid];
+        const mp = this.soaMovePacked[nid];
+        const moveTick = mp >> 4;
+        const dirIdx = mp & 15;
         const stepX = (dirIdx % 3) - 1;
         const stepZ = ((dirIdx / 3) | 0) - 1;
         const w = (meta & World.FAST_LARGE) !== 0
             ? ((meta & World.FAST_2X2) !== 0 ? 4 : 3)
             : ((meta & World.FAST_2X2) !== 0 ? 2 : 1);
-        const moveTick = this.soaMoveTick[nid];
         npc.x = nx;
         npc.z = nz;
         npc.faceAngleX = ((nx + stepX) << 1) + w;
@@ -573,7 +574,7 @@ class World {
             npc.timerClock = this.soaCold[o + 5] + elapsed;
         }
         if ((meta & World.FAST_WANDER) !== 0) {
-            const moveStuck = this.soaMoveTick[nid] + 501;
+            const moveStuck = (this.soaMovePacked[nid] >> 4) + 501;
             const stuckFire = this.soaCold[o + 7] > moveStuck ? this.soaCold[o + 7] : moveStuck;
             npc.stuckCounter = 502 - (stuckFire - lastTurnTick);
         }
@@ -1677,7 +1678,7 @@ class World {
         }
         let stuckFire = soaCold[o + 7];
         if ((meta & World.FAST_WANDER) !== 0) {
-            const moveStuck = this.soaMoveTick[nid] + 501;
+            const moveStuck = (this.soaMovePacked[nid] >> 4) + 501;
             if (moveStuck > stuckFire) stuckFire = moveStuck;
         }
         if (currentTick >= stuckFire) {
@@ -1692,7 +1693,7 @@ class World {
         const soaCold = this.soaCold;
         let stuckFire = soaCold[o + 7];
         if ((meta & World.FAST_WANDER) !== 0) {
-            const moveStuck = this.soaMoveTick[nid] + 501;
+            const moveStuck = (this.soaMovePacked[nid] >> 4) + 501;
             if (moveStuck > stuckFire) stuckFire = moveStuck;
         }
         if (currentTick >= stuckFire) {
@@ -1795,8 +1796,7 @@ class World {
             if (wpX === nx && wpZ === nz) {
                 soa[o + 2] = -1;
             }
-            this.soaMoveTick[nid] = this.currentTick;
-            this.soaMoveDir[nid] = (stepX + 1) + (stepZ + 1) * 3;
+            this.soaMovePacked[nid] = (this.currentTick << 4) | ((stepX + 1) + (stepZ + 1) * 3);
             if (crossed) {
                 const npc = cache[i];
                 this.gameMap.getZone(x, z, level).leave(npc);
@@ -1857,8 +1857,7 @@ class World {
             if (wpX === nx && wpZ === nz) {
                 soa[o + 2] = -1;
             }
-            this.soaMoveTick[nid] = this.currentTick;
-            this.soaMoveDir[nid] = (stepX + 1) + (stepZ + 1) * 3;
+            this.soaMovePacked[nid] = (this.currentTick << 4) | ((stepX + 1) + (stepZ + 1) * 3);
             if (crossed) {
                 const npc = cache[i];
                 this.gameMap.getZone(x, z, level).leave(npc);

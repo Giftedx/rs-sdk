@@ -60,7 +60,7 @@ import Environment from '#/util/Environment.js';
 import JavaRandom from '#/util/JavaRandom.js';
 
 const DONE_PLAYER: IteratorResult<Player> = { value: undefined as never, done: true };
-const EMPTY_PLAYER_ITERATOR: IterableIterator<Player> = {
+export const EMPTY_PLAYER_ITERATOR: IterableIterator<Player> = {
     next() {
         return DONE_PLAYER;
     },
