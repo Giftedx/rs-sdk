@@ -21,14 +21,15 @@ function testPattern(pattern: string | RegExp, value: string): boolean {
 
 /**
  * A player's name as the game displays it ("Acct 74e9ad") plus normalized space
- * and login forms ("acct_74e9ad": lowercased, spaces/NBSP/hyphens mapped to
- * underscores). Single-character replacement preserves separator counts.
+ * and login forms ("acct_74e9ad": lowercased, spaces and NBSP mapped to
+ * underscores). Single-character replacement preserves separator counts and
+ * keeps hyphens distinct from spaces and underscores.
  */
 export function playerNameForms(name: string): string[] {
     const forms = [name];
-    const spaced = name.replace(/[\u00a0-]/g, ' ');
+    const spaced = name.replace(/\u00a0/g, ' ');
     if (!forms.includes(spaced)) forms.push(spaced);
-    const login = name.toLowerCase().replace(/[\u00a0 -]/g, '_');
+    const login = name.toLowerCase().replace(/[ \u00a0]/g, '_');
     if (!forms.includes(login)) forms.push(login);
     return forms;
 }

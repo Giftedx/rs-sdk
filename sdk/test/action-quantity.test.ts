@@ -197,15 +197,14 @@ describe('playerNameForms', () => {
         expect(matchesPlayerName('acct_ffff', 'Acct 74e9ad')).toBe(false);
     });
 
-    test('normalizes NBSP and hyphens to space and underscore forms', () => {
+    test('normalizes NBSP to space and underscore forms while keeping hyphens distinct', () => {
         expect(playerNameForms('Acct\u00a074e9ad')).toEqual(['Acct\u00a074e9ad', 'Acct 74e9ad', 'acct_74e9ad']);
-        expect(playerNameForms('Acct-74e9ad')).toEqual(['Acct-74e9ad', 'Acct 74e9ad', 'acct_74e9ad']);
         expect(matchesPlayerName('Acct 74e9ad', 'Acct\u00a074e9ad')).toBe(true);
         expect(matchesPlayerName('acct_74e9ad', 'Acct\u00a074e9ad')).toBe(true);
         expect(matchesPlayerName(/^acct_/, 'Acct\u00a074e9ad')).toBe(true);
         expect(matchesPlayerName('ACCT 74', 'Acct\u00a074e9ad')).toBe(true);
-        expect(matchesPlayerName('Acct 74e9ad', 'Acct-74e9ad')).toBe(true);
-        expect(matchesPlayerName('acct_74e9ad', 'Acct-74e9ad')).toBe(true);
+        expect(playerNameForms('Iron-Test')).toEqual(['Iron-Test', 'iron-test']);
+        expect(matchesPlayerName('iron_test', 'Iron-Test')).toBe(false);
     });
 });
 
