@@ -248,20 +248,21 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             }
             return;
         }
-        // Settle initial tele=true spawn tick via processNpcs + processCleanup.
-        World.currentTick = 100;
-        w.npcProcessCursor = -1;
-        w.processNpcs();
-        w.processCleanup();
-        expect(World.isNpcFastPromoted(nid)).toBe(false);
-
-        // Tick 101: enters Npc.turn() fast path and promotes into SoA.
-        World.currentTick = 101;
-        w.npcProcessCursor = -1;
-        // Stub Math.random to 0.99 so wander does not randomize during deterministic stuck/clock assertions.
+        // The spawn tick can queue a random waypoint before the first fast turn.
         const origRand = Math.random;
         Math.random = () => 0.99;
         try {
+            World.currentTick = 100;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(false);
+            expect(npc.x).toBe(sx);
+            expect(npc.z).toBe(sz);
+
+            // Tick 101: enters Npc.turn() fast path and promotes into SoA.
+            World.currentTick = 101;
+            w.npcProcessCursor = -1;
             w.processNpcs();
             w.processCleanup();
             expect(World.isNpcFastPromoted(nid)).toBe(true);
@@ -378,6 +379,30 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             w.processNpcs();
             w.processCleanup();
             expect(npc.x).toBe(sx + 1);
+
+            // NONE inherits WANDER's counter until its first successful step, even if blocked at promotion.
+            npc.clearInteraction();
+            expect(npc.targetOp).toBe(NpcMode.NONE);
+            expect(npc.stuckCounter).toBe(1);
+            npc.queueWaypoint(sx + 2, sz);
+            collisionFlags.add(sx + 2, sz, 0, CollisionFlag.LOC);
+            World.currentTick = 110;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+            expect(npc.x).toBe(sx + 1);
+            expect(npc.stuckCounter).toBe(1);
+
+            collisionFlags.remove(sx + 2, sz, 0, CollisionFlag.LOC);
+            World.currentTick = 111;
+            w.npcProcessCursor = -1;
+            w.processNpcs();
+            w.processCleanup();
+            expect(World.isNpcFastPromoted(nid)).toBe(true);
+            expect(npc.x).toBe(sx + 2);
+            World.demoteNpcFast(npc);
+            expect(npc.stuckCounter).toBe(0);
         } finally {
             Math.random = origRand;
         }

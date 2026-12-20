@@ -1628,10 +1628,12 @@ class World {
                 soa[o + 2] = -1;
             }
             const currentTick = this.currentTick;
+            const npc = cache[i];
             if ((meta & World.FAST_WANDER) !== 0) {
                 this.soaCold[o + 7] = currentTick + 501;
+            } else {
+                npc.stuckCounter = 0;
             }
-            const npc = cache[i];
             npc.x = nx;
             npc.z = nz;
             npc.lastStepX = x;
