@@ -61,7 +61,7 @@ import { PlayerStat, PlayerStatEnabled, PlayerStatNameMap } from '#/engine/entit
 import { PlayerTelemetryEvent } from '#/engine/entity/tracking/PlayerTelemetry.js';
 import { SessionLog } from '#/engine/entity/tracking/SessionLog.js';
 import { WealthTransactionEvent, WealthEvent } from '#/engine/entity/tracking/WealthEvent.js';
-import GameMap, { changeLocCollision, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, collisionFlags } from '#/engine/GameMap.js';
+import GameMap, { canTravel, changeLocCollision, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, collisionFlags } from '#/engine/GameMap.js';
 import { CollisionFlag, CollisionType } from '#/engine/routefinder/index.js';
 import { Inventory } from '#/engine/Inventory.js';
 import ScriptPointer from '#/engine/script/ScriptPointer.js';
@@ -227,6 +227,7 @@ class World {
     private static readonly FAST_STUCK_DIR_MASK = 0xf00;
     private static readonly FAST_LAST_STEP_EQ_POS = 1 << 25;
     private static readonly FAST_ZONE_DIRTY = 1 << 26;
+    private static readonly FAST_LARGE = 1 << 27;
     private static readonly FAST_NPC_DIRTY = 1 << 28;
     private static readonly FAST_CLEANUP_PENDING = 1 << 31;
     private static readonly SOA_FACE_LUT = new Int8Array([5, 6, 7, 3, -1, 4, 0, 1, 2]);
@@ -424,12 +425,17 @@ class World {
                 !Environment.node.members ||
                 npc.blockWalk === BlockWalk.PLAYER ||
                 npc.width !== npc.length ||
-                (npc.width !== 1 && npc.width !== 2)
+                npc.width < 1 ||
+                npc.width > 4
             ) {
                 return;
             }
             if (npc.width === 2) {
                 meta |= World.FAST_2X2;
+            } else if (npc.width === 3) {
+                meta |= World.FAST_LARGE;
+            } else if (npc.width === 4) {
+                meta |= World.FAST_LARGE | World.FAST_2X2;
             }
             if (strategy !== CollisionType.NORMAL) {
                 meta |= World.FAST_STRATEGY_NON_NORMAL | ((strategy & 7) << 22);
@@ -470,6 +476,7 @@ class World {
         this.soaCold[o + 5] = npc.timerClock;
         this.soaCold[o + 6] = npc.timerInterval;
         this.soaCold[o + 7] = stuckFire;
+        this.soaMoveTick[nid] = -0x3fffffff;
         const zIdx = ((npc.x >> 3) & 0x7ff) | (((npc.z >> 3) & 0x7ff) << 11) | ((npc.level & 3) << 22);
         this.soaZone[nid] = collisionFlags.getZoneByIndex(zIdx);
     }
@@ -497,7 +504,9 @@ class World {
         const dirIdx = this.soaMoveDir[nid];
         const stepX = (dirIdx % 3) - 1;
         const stepZ = ((dirIdx / 3) | 0) - 1;
-        const w = (meta & World.FAST_2X2) !== 0 ? 2 : 1;
+        const w = (meta & World.FAST_LARGE) !== 0
+            ? ((meta & World.FAST_2X2) !== 0 ? 4 : 3)
+            : ((meta & World.FAST_2X2) !== 0 ? 2 : 1);
         const moveTick = this.soaMoveTick[nid];
         npc.x = nx;
         npc.z = nz;
@@ -564,7 +573,9 @@ class World {
             npc.timerClock = this.soaCold[o + 5] + elapsed;
         }
         if ((meta & World.FAST_WANDER) !== 0) {
-            npc.stuckCounter = 502 - (this.soaCold[o + 7] - lastTurnTick);
+            const moveStuck = this.soaMoveTick[nid] + 501;
+            const stuckFire = this.soaCold[o + 7] > moveStuck ? this.soaCold[o + 7] : moveStuck;
+            npc.stuckCounter = 502 - (stuckFire - lastTurnTick);
         }
         if ((meta & World.FAST_LAST_STEP_EQ_POS) !== 0) {
             const pos = this.soa[o + 1];
@@ -1491,7 +1502,7 @@ class World {
             if (meta > 0) {
                 let checkStuck = false;
                 if (currentTick >= soa[o + 4]) {
-                    const ev = this.checkSoaEventDue(meta, o, currentTick);
+                    const ev = this.checkSoaEventDue(meta, nid, o, currentTick);
                     if (ev === 1) {
                         if (fastRand) {
                             simRandState[0] = randA >>> 0;
@@ -1577,15 +1588,22 @@ class World {
                         const level = (pos >>> 28) & 3;
                         if (dx !== 0 || dz !== 0) {
                             const dirCode = ((dx + 1) | ((dz + 1) << 2)) + 1;
-                            const zIdx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | (level << 22);
-                            const epSlot = ((zIdx & 0xff) | ((zIdx >>> 3) & 0xff00)) ^ ((zIdx >>> 8) & 0xf807);
-                            if (((meta >> 8) & 0xf) !== dirCode || (zoneEpochs[epSlot] | 0) !== soa[o + 3]) {
+                            if (((meta >> 8) & 0xf) !== dirCode) {
                                 this.stepSoaNpc(cache, i, nid, o);
+                            } else {
+                                const zIdx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | (level << 22);
+                                const epSlot = ((zIdx & 0xff) | ((zIdx >>> 3) & 0xff00)) ^ ((zIdx >>> 8) & 0xf807);
+                                if ((zoneEpochs[epSlot] | 0) !== soa[o + 3]) {
+                                    this.stepSoaNpc(cache, i, nid, o);
+                                }
                             }
                         } else {
                             const occMask = soa[o + 7];
                             if (occMask !== 0) {
-                                collisionFlags.ensureSquare(x, z, level, (meta & World.FAST_2X2) !== 0 ? 2 : 1, occMask);
+                                const sz = (meta & World.FAST_LARGE) !== 0
+                                    ? ((meta & World.FAST_2X2) !== 0 ? 4 : 3)
+                                    : ((meta & World.FAST_2X2) !== 0 ? 2 : 1);
+                                collisionFlags.ensureSquare(x, z, level, sz, occMask);
                             }
                             soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | World.FAST_LAST_STEP_EQ_POS;
                             soa[o + 2] = -1;
@@ -1649,7 +1667,7 @@ class World {
     }
 
     // Returns 0 (stale bound refreshed), 1 (timer or non-full regen due -> demote & turn), 2 (stuckTeleTick due).
-    private checkSoaEventDue(meta: number, o: number, currentTick: number): number {
+    private checkSoaEventDue(meta: number, nid: number, o: number, currentTick: number): number {
         const soaCold = this.soaCold;
         const t0 = soaCold[o];
         const timerFire = (meta & World.FAST_HAS_TIMER) !== 0 ? t0 + (soaCold[o + 6] - soaCold[o + 5]) : 0x7fffffff;
@@ -1657,7 +1675,11 @@ class World {
         if (currentTick >= timerFire || currentTick >= regenFire) {
             return 1;
         }
-        const stuckFire = soaCold[o + 7];
+        let stuckFire = soaCold[o + 7];
+        if ((meta & World.FAST_WANDER) !== 0) {
+            const moveStuck = this.soaMoveTick[nid] + 501;
+            if (moveStuck > stuckFire) stuckFire = moveStuck;
+        }
         if (currentTick >= stuckFire) {
             return 2;
         }
@@ -1668,7 +1690,12 @@ class World {
     private handleSoaStuckDue(npc: Npc, nid: number, o: number, meta: number, currentTick: number): void {
         const soa = this.soa;
         const soaCold = this.soaCold;
-        if (currentTick >= soaCold[o + 7]) {
+        let stuckFire = soaCold[o + 7];
+        if ((meta & World.FAST_WANDER) !== 0) {
+            const moveStuck = this.soaMoveTick[nid] + 501;
+            if (moveStuck > stuckFire) stuckFire = moveStuck;
+        }
+        if (currentTick >= stuckFire) {
             if (soa[o + 1] !== soa[o + 5]) {
                 this.npcProcessCursor = nid + 1;
                 this.demoteNpcFast(npc);
@@ -1685,7 +1712,7 @@ class World {
             const t0 = soaCold[o];
             const timerFire = (meta & World.FAST_HAS_TIMER) !== 0 ? t0 + (soaCold[o + 6] - soaCold[o + 5]) : 0x7fffffff;
             const regenFire = (meta & World.FAST_STATS_FULL) === 0 ? t0 + Math.max(1, soaCold[o + 4] - soaCold[o + 3]) : 0x7fffffff;
-            soa[o + 4] = Math.min(timerFire, regenFire, soaCold[o + 7]);
+            soa[o + 4] = Math.min(timerFire, regenFire, stuckFire);
         }
     }
 
@@ -1707,6 +1734,10 @@ class World {
         const epSlot = ((zIdx & 0xff) | ((zIdx >>> 3) & 0xff00)) ^ ((zIdx >>> 8) & 0xf807);
         const extraFlag = soa[o + 6];
         const occMask = soa[o + 7];
+        if ((meta & World.FAST_LARGE) !== 0) {
+            this.stepSoaLargeNpc(cache, i, nid, o, epSlot);
+            return;
+        }
         const is2x2 = (meta & World.FAST_2X2) !== 0;
         const nonNormal = (meta & World.FAST_STRATEGY_NON_NORMAL) !== 0;
         const lx = x & 7;
@@ -1764,11 +1795,7 @@ class World {
             if (wpX === nx && wpZ === nz) {
                 soa[o + 2] = -1;
             }
-            const currentTick = this.currentTick;
-            if ((meta & World.FAST_WANDER) !== 0) {
-                this.soaCold[o + 7] = currentTick + 501;
-            }
-            this.soaMoveTick[nid] = currentTick;
+            this.soaMoveTick[nid] = this.currentTick;
             this.soaMoveDir[nid] = (stepX + 1) + (stepZ + 1) * 3;
             if (crossed) {
                 const npc = cache[i];
@@ -1780,6 +1807,73 @@ class World {
             soa[o + 3] = epBefore;
         } else {
             soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | World.FAST_LAST_STEP_EQ_POS;
+        }
+    }
+
+    private stepSoaLargeNpc(cache: Npc[], i: number, nid: number, o: number, epSlot: number): void {
+        const soa = this.soa;
+        const meta = soa[o];
+        const pos = soa[o + 1];
+        const wp = soa[o + 2];
+        const x = (pos >> 14) & 0x3fff;
+        const z = pos & 0x3fff;
+        const level = (pos >>> 28) & 3;
+        const wpX = (wp >> 14) & 0x3fff;
+        const wpZ = wp & 0x3fff;
+        const dx = x === wpX ? 0 : x > wpX ? -1 : 1;
+        const dz = z === wpZ ? 0 : z > wpZ ? -1 : 1;
+        const dirCode = ((dx + 1) | ((dz + 1) << 2)) + 1;
+        const extraFlag = soa[o + 6];
+        const occMask = soa[o + 7];
+        const size = (meta & World.FAST_2X2) !== 0 ? 4 : 3;
+        const lx = x & 7;
+        const lz = z & 7;
+        const interior = (dx < 0 ? lx - 1 : lx) >= 0 && (dx > 0 ? lx + size : lx + size - 1) <= 7
+            && (dz < 0 ? lz - 1 : lz) >= 0 && (dz > 0 ? lz + size : lz + size - 1) <= 7;
+        const epBefore = interior ? (collisionFlags.zoneEpochs[epSlot] | 0) : 0;
+        const strategy = (meta & World.FAST_STRATEGY_NON_NORMAL) !== 0
+            ? (((meta >> 22) & 7) as CollisionType)
+            : CollisionType.NORMAL;
+        let stepX = 0;
+        let stepZ = 0;
+        if (dx !== 0 && canTravel(level, x, z, dx, 0, size, extraFlag, strategy)) {
+            stepX = dx;
+        } else if (dz !== 0 && canTravel(level, x, z, 0, dz, size, extraFlag, strategy)) {
+            stepZ = dz;
+        }
+        if (stepX !== 0 || stepZ !== 0) {
+            const nx = x + stepX;
+            const nz = z + stepZ;
+            if (occMask !== 0) {
+                collisionFlags.moveSquare(x, z, level, nx, nz, level, size, occMask);
+            }
+            const crossed = (x >> 3) !== (nx >> 3) || (z >> 3) !== (nz >> 3);
+            let nextMeta = (meta & ~(World.FAST_STUCK_DIR_MASK | World.FAST_LAST_STEP_EQ_POS)) | World.FAST_NPC_DIRTY;
+            if (crossed) {
+                nextMeta &= ~World.FAST_ZONE_DIRTY;
+            }
+            soa[o] = nextMeta;
+            soa[o + 1] = (nz & 0x3fff) | ((nx & 0x3fff) << 14) | (level << 28);
+            if (wpX === nx && wpZ === nz) {
+                soa[o + 2] = -1;
+            }
+            this.soaMoveTick[nid] = this.currentTick;
+            this.soaMoveDir[nid] = (stepX + 1) + (stepZ + 1) * 3;
+            if (crossed) {
+                const npc = cache[i];
+                this.gameMap.getZone(x, z, level).leave(npc);
+                this.gameMap.getZone(nx, nz, level).enter(npc);
+            }
+        } else {
+            if (occMask !== 0) {
+                collisionFlags.ensureSquare(x, z, level, size, occMask);
+            }
+            if (interior && (collisionFlags.zoneEpochs[epSlot] | 0) === epBefore && collisionFlags.isZoneAllocated(x, z, level)) {
+                soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | (dirCode << 8) | World.FAST_LAST_STEP_EQ_POS;
+                soa[o + 3] = epBefore;
+            } else {
+                soa[o] = (meta & ~World.FAST_STUCK_DIR_MASK) | World.FAST_LAST_STEP_EQ_POS;
+            }
         }
     }
 
@@ -2961,12 +3055,18 @@ class World {
     }
 
     animMap(level: number, x: number, z: number, spotanim: number, height: number, delay: number): void {
+        if (!this.hasPlayerNear(level, x, z, 56)) {
+            return;
+        }
         const zone: Zone = this.gameMap.getZone(x, z, level);
         zone.animMap(x, z, spotanim, height, delay);
         this.trackZone(zone);
     }
 
     mapProjAnim(level: number, x: number, z: number, dstX: number, dstZ: number, target: number, spotanim: number, srcHeight: number, dstHeight: number, startDelay: number, endDelay: number, peak: number, arc: number): void {
+        if (!this.hasPlayerNear(level, x, z, 64) && !this.hasPlayerNear(level, dstX, dstZ, 64)) {
+            return;
+        }
         const zone: Zone = this.gameMap.getZone(x, z, level);
         zone.mapProjAnim(x, z, dstX, dstZ, target, spotanim, srcHeight, dstHeight, startDelay, endDelay, peak, arc);
         this.trackZone(zone);

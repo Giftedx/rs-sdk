@@ -138,11 +138,15 @@ export default class ScriptState {
     objIterator: IterableIterator<Obj> | null = null;
 
     lastInt: number = 0;
+    private readonly intLocalPool: number[][] = [];
+    private readonly stringLocalPool: string[][] = [];
 
     constructor(script: ScriptFile, args: ScriptArgument[] | null = []) {
         this.script = script;
         this.trigger = script.info.lookupKey & 0xff;
 
+        this.intLocalPool[0] = this.intLocals;
+        this.stringLocalPool[0] = this.stringLocals;
         if (args) {
             for (let i = 0; i < args.length; i++) {
                 const arg = args[i];
@@ -174,6 +178,8 @@ export default class ScriptState {
             this.maxSsp = 0;
         }
         this.ssp = 0;
+        this.intLocals = this.intLocalPool[0];
+        this.stringLocals = this.stringLocalPool[0];
         this.intLocals.length = 0;
         this.stringLocals.length = 0;
         this.pointers = 0;
@@ -269,6 +275,10 @@ export default class ScriptState {
                     f.stringLocals = null as unknown as string[];
                 }
             }
+            for (let i = 1; i <= this.maxFp; i++) {
+                const sl = this.stringLocalPool[i];
+                if (sl && sl.length > 0) sl.length = 0;
+            }
             this.maxFp = 0;
         }
         if (this.maxDebugFp > 0) {
@@ -286,6 +296,8 @@ export default class ScriptState {
             }
             this.maxSsp = 0;
         }
+        this.intLocals = this.intLocalPool[0];
+        this.stringLocals = this.stringLocalPool[0];
         if (this.intLocals.length > 0) this.intLocals.length = 0;
         if (this.stringLocals.length > 0) this.stringLocals.length = 0;
     }
@@ -432,10 +444,7 @@ export default class ScriptState {
 
     popInt(): number {
         const value = this.intStack[--this.isp];
-        if (!value) {
-            return 0;
-        }
-        return toInt32(value);
+        return value ? (value | 0) : 0;
     }
 
     popInts(amount: number): number[] {
@@ -447,7 +456,7 @@ export default class ScriptState {
     }
 
     pushInt(value: number) {
-        this.intStack[this.isp++] = toInt32(value);
+        this.intStack[this.isp++] = value | 0;
     }
 
     popString(): string {
@@ -471,6 +480,9 @@ export default class ScriptState {
 
     popFrame(): void {
         this.debugFp--;
+        if (this.stringLocals.length > 0) {
+            this.stringLocals.length = 0;
+        }
 
         const frame = this.frames[--this.fp];
         this.pc = frame.pc;
@@ -536,18 +548,38 @@ export default class ScriptState {
     }
 
     setupNewScript(script: ScriptFile): void {
+        const depth = this.fp;
         const intCount = script.intLocalCount;
-        const intLocals: number[] = intCount === 0 ? [] : new Array(intCount).fill(0);
+        let intLocals = this.intLocalPool[depth];
+        if (!intLocals) {
+            intLocals = [];
+            this.intLocalPool[depth] = intLocals;
+        }
+        intLocals.length = intCount;
         const intArgCount: number = script.intArgCount;
+        for (let index: number = intArgCount; index < intCount; index++) {
+            intLocals[index] = 0;
+        }
         for (let index: number = 0; index < intArgCount; index++) {
-            intLocals[intArgCount - index - 1] = this.popInt();
+            const v = this.intStack[--this.isp];
+            intLocals[intArgCount - index - 1] = v ? (v | 0) : 0;
         }
 
         const stringCount = script.stringLocalCount;
-        const stringLocals: string[] = stringCount === 0 ? [] : new Array(stringCount);
-        const stringArgCount: number = script.stringArgCount;
-        for (let index: number = 0; index < stringArgCount; index++) {
-            stringLocals[stringArgCount - index - 1] = this.popString();
+        let stringLocals = this.stringLocalPool[depth];
+        if (!stringLocals) {
+            stringLocals = [];
+            this.stringLocalPool[depth] = stringLocals;
+        }
+        if (stringLocals.length > 0) {
+            stringLocals.length = 0;
+        }
+        if (stringCount > 0) {
+            stringLocals.length = stringCount;
+            const stringArgCount: number = script.stringArgCount;
+            for (let index: number = 0; index < stringArgCount; index++) {
+                stringLocals[stringArgCount - index - 1] = this.stringStack[--this.ssp] ?? '';
+            }
         }
 
         this.pc = -1;
