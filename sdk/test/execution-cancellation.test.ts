@@ -4,9 +4,9 @@ import { BotActions } from '../actions';
 import { executionContext, executionWait } from '../execution-context';
 import { executeCode, BotExecutions, EXECUTE_CODE_OUTPUT_SCHEMA, type ExecuteCodeResult } from '../../mcp/execute-code';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
-import { mkdtempSync, writeFileSync } from 'fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, resolve } from 'path';
 import { formatLogArgument, installExecutionConsoleCapture } from '../../mcp/console-capture';
 
 function harness() {
@@ -332,5 +332,199 @@ describe('execute_code structured results', () => {
         const refused = structured(await executeCode(h.manager, 'test', { script: bare }, 100));
         expect(refused.error).toMatchObject({ kind: 'invalid_input' });
         expect(structured(await executeCode(h.manager, 'test', { script: join(dir, 'missing.ts') }, 100)).error).toMatchObject({ kind: 'invalid_input' });
+    });
+
+    test('BotActions abort guards propagate execution cancellation across modal, bank, and trade waits', async () => {
+        const makeAbortingHarness = () => {
+            const h = harness();
+            h.internal.state.interface = { isOpen: true, interfaceId: 99999, options: [] };
+            h.internal.state.bank = { isOpen: true, items: [], noteMode: false };
+            h.internal.state.nearbyPlayers = [{ index: 7, name: 'Partner', x: 3201, z: 3200, distance: 1, combatLevel: 3 }];
+            h.internal.state.trade = { isOpen: false, screen: 'offer', partner: null, myOffer: [], theirOffer: [], myAccepted: false, theirAccepted: false };
+            return h;
+        };
+
+        const runAborted = async (name: string, fn: (h: ReturnType<typeof harness>) => Promise<unknown>, bankOpen = false) => {
+            const h = makeAbortingHarness();
+            h.internal.state.bank.isOpen = bankOpen;
+            const controller = new AbortController();
+            const started = Date.now();
+            const pending = executionContext.run({ signal: controller.signal }, () => fn(h));
+            await Bun.sleep(5);
+            controller.abort(new Error(`abort-${name}`));
+            await expect(pending).rejects.toThrow(`abort-${name}`);
+            expect(Date.now() - started).toBeLessThan(1000);
+        };
+
+        await runAborted('waitForActionCondition', h => (h.bot as any).waitForActionCondition(() => false, 10_000));
+        await runAborted('dismissBlockingUI', h => h.bot.dismissBlockingUI());
+        await runAborted('closeInterface', h => h.bot.closeInterface(10_000));
+        await runAborted('closeBank', h => h.bot.closeBank(10_000), true);
+        await runAborted('tradeWith', h => {
+            h.internal.state.interface.isOpen = false;
+            return h.bot.tradeWith('Partner', 10_000);
+        });
+    });
+
+    test('all 14 guarded BotActions methods invoke throwIfExecutionAborted in code', () => {
+        const ABORT_GUARD_METHODS = [
+            'dismissBlockingUI',
+            'waitForActionCondition',
+            '_openBankOnce',
+            'closeInterface',
+            'closeBank',
+            'depositItem',
+            'withdrawItem',
+            'tradeWith',
+            'offerTradeItems',
+            'acceptTrade',
+            'serveTrades',
+            'runOpenTradeSession',
+            'tradeClosedForGood',
+            'classifyClosedSession',
+        ] as const;
+
+        const src = readFileSync(resolve(import.meta.dir, '../actions.ts'), 'utf8');
+        const REGEX_PRECEDING = new Set(['return', 'throw', 'case', 'default', 'delete', 'void', 'typeof', 'in', 'instanceof', 'new', 'else', 'do', 'yield', 'await', 'of', 'export']);
+        const TYPE_CONT = new Set(['is', 'extends', 'asserts', 'keyof', 'typeof', 'infer', 'readonly', 'new']);
+
+        const skipWsAndComments = (s: string, i: number): number => {
+            while (i < s.length) {
+                const c = s[i]!;
+                if (c === ' ' || c === '\t' || c === '\n' || c === '\r') { i++; continue; }
+                if (c === '/' && s[i + 1] === '/') { const nl = s.indexOf('\n', i + 2); i = nl === -1 ? s.length : nl + 1; continue; }
+                if (c === '/' && s[i + 1] === '*') { const end = s.indexOf('*/', i + 2); i = end === -1 ? s.length : end + 2; continue; }
+                break;
+            }
+            return i;
+        };
+        const skipStr = (s: string, start: number, q: string): number => {
+            let j = start + 1;
+            while (j < s.length) { if (s[j] === '\\') { j += 2; continue; } if (s[j] === q) return j + 1; j++; }
+            return s.length;
+        };
+        const skipRegex = (s: string, start: number): number => {
+            let j = start + 1; let inClass = false;
+            while (j < s.length) {
+                const c = s[j]!;
+                if (c === '\\') { if (j + 1 >= s.length || s[j + 1] === '\n' || s[j + 1] === '\r') return start + 1; j += 2; continue; }
+                if (c === '\n' || c === '\r') return start + 1;
+                if (c === '[' && !inClass) { inClass = true; j++; continue; }
+                if (c === ']' && inClass) { inClass = false; j++; continue; }
+                if (c === '/' && !inClass) { j++; while (j < s.length && /[a-zA-Z]/.test(s[j]!)) j++; return j; }
+                j++;
+            }
+            return start + 1;
+        };
+        const skipTemplate = (s: string, start: number): number => {
+            let j = start + 1;
+            while (j < s.length) {
+                if (s[j] === '\\') { j += 2; continue; }
+                if (s[j] === '`') return j + 1;
+                if (s[j] === '$' && s[j + 1] === '{') { const e = skipBalanced(s, j + 1, '{', '}'); if (e === -1) return s.length; j = e; continue; }
+                j++;
+            }
+            return s.length;
+        };
+        const skipLitOrComment = (s: string, i: number, canRe: boolean): { next: number; lit: boolean } | null => {
+            const c = s[i]!;
+            if (c === '/' && s[i + 1] === '/') { const nl = s.indexOf('\n', i + 2); return { next: nl === -1 ? s.length : nl + 1, lit: false }; }
+            if (c === '/' && s[i + 1] === '*') { const end = s.indexOf('*/', i + 2); return { next: end === -1 ? s.length : end + 2, lit: false }; }
+            if (c === "'" || c === '"') return { next: skipStr(s, i, c), lit: true };
+            if (c === '`') return { next: skipTemplate(s, i), lit: true };
+            if (c === '/' && canRe) { const e = skipRegex(s, i); if (e > i + 1) return { next: e, lit: true }; }
+            return null;
+        };
+        const advanceToken = (s: string, i: number, canRe: boolean): { next: number; canRe: boolean } => {
+            const c = s[i]!;
+            if (c === ' ' || c === '\t' || c === '\n' || c === '\r') return { next: i + 1, canRe };
+            if (c === '=' && s[i + 1] === '>') return { next: i + 2, canRe: true };
+            if ((c === '+' && s[i + 1] === '+') || (c === '-' && s[i + 1] === '-')) return { next: i + 2, canRe: false };
+            if (c === ')' || c === ']' || c === '.') return { next: i + 1, canRe: false };
+            if (/[A-Za-z_$]/.test(c)) {
+                let e = i + 1; while (e < s.length && /[A-Za-z0-9_$]/.test(s[e]!)) e++;
+                return { next: e, canRe: REGEX_PRECEDING.has(s.slice(i, e)) };
+            }
+            if (/[0-9]/.test(c)) { let e = i + 1; while (e < s.length && /[0-9a-zA-Z_.]/.test(s[e]!)) e++; return { next: e, canRe: false }; }
+            return { next: i + 1, canRe: true };
+        };
+        function skipBalanced(s: string, start: number, open: string, close: string): number {
+            let depth = 0; let canRe = true; let j = start;
+            while (j < s.length) {
+                const sk = skipLitOrComment(s, j, canRe);
+                if (sk) { if (sk.lit) canRe = false; j = sk.next; continue; }
+                const c = s[j]!;
+                if (c === open) { depth++; canRe = true; j++; continue; }
+                if (c === close) { depth--; if (depth === 0) return j + 1; canRe = close === '}'; j++; continue; }
+                const st = advanceToken(s, j, canRe); canRe = st.canRe; j = st.next;
+            }
+            return -1;
+        }
+        const findOpenBrace = (s: string, afterParams: number): number => {
+            let j = skipWsAndComments(s, afterParams);
+            if (s[j] === '{') return j;
+            if (s[j] !== ':') return -1;
+            j++; let expectType = true;
+            while (j < s.length) {
+                j = skipWsAndComments(s, j);
+                const c = s[j]!;
+                if (c === ';') return -1;
+                if (c === '{') { if (!expectType) return j; const e = skipBalanced(s, j, '{', '}'); if (e === -1) return -1; j = e; expectType = false; continue; }
+                if (c === '<' || c === '(' || c === '[') { const e = skipBalanced(s, j, c, c === '<' ? '>' : c === '(' ? ')' : ']'); if (e === -1) return -1; j = e; expectType = false; continue; }
+                if (c === "'" || c === '"' || c === '`') { const sk = skipLitOrComment(s, j, false); if (!sk) return -1; j = sk.next; expectType = false; continue; }
+                if (c === '=' && s[j + 1] === '>') { j += 2; expectType = true; continue; }
+                if ('|&?:=,'.includes(c)) { j++; expectType = true; continue; }
+                if (/[A-Za-z_$]/.test(c)) { let e = j + 1; while (e < s.length && /[A-Za-z0-9_$]/.test(s[e]!)) e++; expectType = TYPE_CONT.has(s.slice(j, e)); j = e; continue; }
+                j++; expectType = false;
+            }
+            return -1;
+        };
+        const nonCodeRanges: Array<[number, number]> = [];
+        for (let j = 0, canRe = true; j < src.length; ) {
+            const sk = skipLitOrComment(src, j, canRe);
+            if (sk) { nonCodeRanges.push([j, sk.next]); if (sk.lit) canRe = false; j = sk.next; continue; }
+            const st = advanceToken(src, j, canRe); canRe = st.canRe; j = st.next;
+        }
+        const inNonCode = (idx: number) => nonCodeRanges.some(([a, b]) => idx >= a && idx < b);
+        const stripNonCode = (s: string): string => {
+            let out = '';
+            for (let j = 0, canRe = true; j < s.length; ) {
+                const sk = skipLitOrComment(s, j, canRe);
+                if (sk) { out += ' '; if (sk.lit) canRe = false; j = sk.next; continue; }
+                const st = advanceToken(s, j, canRe); out += s.slice(j, st.next); canRe = st.canRe; j = st.next;
+            }
+            return out;
+        };
+
+        const missing: string[] = [];
+        for (const name of ABORT_GUARD_METHODS) {
+            const re = new RegExp(`(?:^|\\n)[ \\t]*(?:(?:public|private|protected|static|async|override)\\s+)*${name}\\s*(?:<|\\()`, 'g');
+            let body: string | null = null;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(src)) !== null) {
+                const tokOff = m[0].search(/\S/);
+                const tokIdx = tokOff === -1 ? m.index : m.index + tokOff;
+                let openParen = m.index + m[0].length - 1;
+                if (inNonCode(tokIdx) || inNonCode(openParen)) continue;
+                if (src[openParen] === '<') {
+                    const afterTp = skipBalanced(src, openParen, '<', '>');
+                    if (afterTp === -1) continue;
+                    const p = skipWsAndComments(src, afterTp);
+                    if (src[p] !== '(') continue;
+                    openParen = p;
+                }
+                const afterParams = skipBalanced(src, openParen, '(', ')');
+                if (afterParams === -1) continue;
+                const openBrace = findOpenBrace(src, afterParams);
+                if (openBrace === -1) continue;
+                const bodyEnd = skipBalanced(src, openBrace, '{', '}');
+                body = bodyEnd === -1 ? src.slice(openBrace) : src.slice(openBrace, bodyEnd);
+                break;
+            }
+            if (body === null || !/\bthrowIfExecutionAborted\b/.test(stripNonCode(body))) {
+                missing.push(name);
+            }
+        }
+        expect(missing).toEqual([]);
     });
 });
