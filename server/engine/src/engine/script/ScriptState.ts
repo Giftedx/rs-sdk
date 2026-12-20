@@ -43,15 +43,18 @@ export default class ScriptState {
 
     frames: GosubStackFrame[] = [];
     fp = 0; // frame pointer
+    private maxFp = 0;
 
     debugFrames: DebugStackFrame[] = [];
     debugFp = 0;
+    private maxDebugFp = 0;
 
     intStack: (number | null)[] = [];
     isp = 0; // int stack pointer
 
     stringStack: (string | null)[] = [];
     ssp = 0; // string stack pointer
+    private maxSsp = 0;
 
     intLocals: number[] = [];
     stringLocals: string[] = [];
@@ -143,6 +146,107 @@ export default class ScriptState {
                 }
             }
         }
+    }
+
+    reset(script: ScriptFile, args: ScriptArgument[] | null = null): void {
+        this.script = script;
+        this.trigger = script.info.lookupKey & 0xff;
+        this.execution = ScriptState.RUNNING;
+        this.executionHistory.length = 0;
+        this.pc = -1;
+        this.opcount = 0;
+        this.fp = 0;
+        this.debugFp = 0;
+        this.isp = 0;
+        if (this.maxSsp > 0) {
+            for (let i = 0; i < this.maxSsp; i++) {
+                this.stringStack[i] = null;
+            }
+            this.maxSsp = 0;
+        }
+        this.ssp = 0;
+        this.intLocals.length = 0;
+        this.stringLocals.length = 0;
+        this.pointers = 0;
+        this.self = null;
+        this._activePlayer = null;
+        this._activePlayer2 = null;
+        this._activeNpc = null;
+        this._activeNpc2 = null;
+        this._activeLoc = null;
+        this._activeLoc2 = null;
+        this._activeObj = null;
+        this._activeObj2 = null;
+        this.splitPages.length = 0;
+        this.splitMesanim = -1;
+        this.dbTable = null;
+        this.dbColumn = -1;
+        this.dbRow = -1;
+        this.dbRowQuery.length = 0;
+        this.timespent = 0;
+        this.playerIterator = null;
+        this.npcIterator = null;
+        this.locIterator = null;
+        this.objIterator = null;
+        this.lastInt = 0;
+
+        if (args) {
+            for (let i = 0; i < args.length; i++) {
+                const arg = args[i];
+
+                if (typeof arg === 'number') {
+                    this.intLocals.push(arg);
+                } else {
+                    this.stringLocals.push(arg);
+                }
+            }
+        }
+    }
+
+    clearRefsForPool(): void {
+        this.self = null;
+        this._activePlayer = null;
+        this._activePlayer2 = null;
+        this._activeNpc = null;
+        this._activeNpc2 = null;
+        this._activeLoc = null;
+        this._activeLoc2 = null;
+        this._activeObj = null;
+        this._activeObj2 = null;
+        this.playerIterator = null;
+        this.npcIterator = null;
+        this.locIterator = null;
+        this.objIterator = null;
+        this.dbTable = null;
+        this.splitPages.length = 0;
+        if (this.maxFp > 0) {
+            for (let i = 0; i < this.maxFp; i++) {
+                const f = this.frames[i];
+                if (f) {
+                    f.script = null as unknown as ScriptFile;
+                    f.intLocals = null as unknown as number[];
+                    f.stringLocals = null as unknown as string[];
+                }
+            }
+            this.maxFp = 0;
+        }
+        if (this.maxDebugFp > 0) {
+            for (let i = 0; i < this.maxDebugFp; i++) {
+                const df = this.debugFrames[i];
+                if (df) {
+                    df.script = null as unknown as ScriptFile;
+                }
+            }
+            this.maxDebugFp = 0;
+        }
+        if (this.maxSsp > 0) {
+            for (let i = 0; i < this.maxSsp; i++) {
+                this.stringStack[i] = null;
+            }
+            this.maxSsp = 0;
+        }
+        this.intLocals.length = 0;
+        this.stringLocals.length = 0;
     }
 
     /**
@@ -319,6 +423,9 @@ export default class ScriptState {
 
     pushString(value: string): void {
         this.stringStack[this.ssp++] = value;
+        if (this.ssp > this.maxSsp) {
+            this.maxSsp = this.ssp;
+        }
     }
 
     popFrame(): void {
@@ -332,38 +439,71 @@ export default class ScriptState {
     }
 
     gosubFrame(proc: ScriptFile): void {
-        this.debugFrames[this.debugFp++] = {
-            script: this.script,
-            pc: this.pc
-        };
+        const dIdx = this.debugFp++;
+        if (this.debugFp > this.maxDebugFp) {
+            this.maxDebugFp = this.debugFp;
+        }
+        const df = this.debugFrames[dIdx];
+        if (df) {
+            df.script = this.script;
+            df.pc = this.pc;
+        } else {
+            this.debugFrames[dIdx] = {
+                script: this.script,
+                pc: this.pc
+            };
+        }
 
-        this.frames[this.fp++] = {
-            script: this.script,
-            pc: this.pc,
-            intLocals: this.intLocals,
-            stringLocals: this.stringLocals
-        };
+        const fIdx = this.fp++;
+        if (this.fp > this.maxFp) {
+            this.maxFp = this.fp;
+        }
+        const f = this.frames[fIdx];
+        if (f) {
+            f.script = this.script;
+            f.pc = this.pc;
+            f.intLocals = this.intLocals;
+            f.stringLocals = this.stringLocals;
+        } else {
+            this.frames[fIdx] = {
+                script: this.script,
+                pc: this.pc,
+                intLocals: this.intLocals,
+                stringLocals: this.stringLocals
+            };
+        }
         this.setupNewScript(proc);
     }
 
     gotoFrame(label: ScriptFile): void {
-        this.debugFrames[this.debugFp++] = {
-            script: this.script,
-            pc: this.pc
-        };
+        const dIdx = this.debugFp++;
+        if (this.debugFp > this.maxDebugFp) {
+            this.maxDebugFp = this.debugFp;
+        }
+        const df = this.debugFrames[dIdx];
+        if (df) {
+            df.script = this.script;
+            df.pc = this.pc;
+        } else {
+            this.debugFrames[dIdx] = {
+                script: this.script,
+                pc: this.pc
+            };
+        }
         this.fp = 0;
-        this.frames.length = 0;
         this.setupNewScript(label);
     }
 
     setupNewScript(script: ScriptFile): void {
-        const intLocals: number[] = new Array(script.intLocalCount).fill(0);
+        const intCount = script.intLocalCount;
+        const intLocals: number[] = intCount === 0 ? [] : new Array(intCount).fill(0);
         const intArgCount: number = script.intArgCount;
         for (let index: number = 0; index < intArgCount; index++) {
             intLocals[intArgCount - index - 1] = this.popInt();
         }
 
-        const stringLocals: string[] = new Array(script.stringLocalCount);
+        const stringCount = script.stringLocalCount;
+        const stringLocals: string[] = stringCount === 0 ? [] : new Array(stringCount);
         const stringArgCount: number = script.stringArgCount;
         for (let index: number = 0; index < stringArgCount; index++) {
             stringLocals[stringArgCount - index - 1] = this.popString();

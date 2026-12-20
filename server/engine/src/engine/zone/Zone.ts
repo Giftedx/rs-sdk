@@ -227,6 +227,10 @@ export default class Zone {
         this.npcs.forEach(cb);
     }
 
+    getNpcList(): DoublyLinkList<Npc> {
+        return this.npcs;
+    }
+
     leave(entity: PathingEntity): void {
         entity.unlink2();
         if (entity instanceof Player) {

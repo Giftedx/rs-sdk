@@ -72,6 +72,10 @@ export default class DoublyLinkList<T extends DoublyLinkable> {
         return node;
     }
 
+    getSentinel(): DoublyLinkable {
+        return this.sentinel;
+    }
+
     head(): T | null {
         const node: T | null = this.sentinel.next2 as T | null;
         if (node === this.sentinel) {

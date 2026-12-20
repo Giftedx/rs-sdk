@@ -501,6 +501,8 @@ export function ensureSquareCollision(size: number, x: number, z: number, level:
     rsmod.collisionFlags.ensureSquare(x, z, level, size, mask);
 }
 
+export const collisionFlags = rsmod.collisionFlags;
+
 export function step1x1NormalAndOcc(level: number, srcX: number, srcZ: number, dx: number, dz: number, extraFlag: number, occMask: number): number {
     return rsmod.collisionFlags.step1x1NormalAndOcc(level, srcX, srcZ, dx, dz, extraFlag, occMask);
 }

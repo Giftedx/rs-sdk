@@ -71,6 +71,20 @@ export default class ScriptRunner {
         return table;
     })();
 
+    // Bounded pool of finished/aborted ScriptState instances for short-lived NPC/world triggers.
+    private static readonly STATE_POOL: ScriptState[] = [];
+    private static readonly MAX_POOL_SIZE = 16;
+
+    static release(state: ScriptState): void {
+        if (
+            ScriptRunner.STATE_POOL.length < ScriptRunner.MAX_POOL_SIZE &&
+            (state.execution === ScriptState.FINISHED || state.execution === ScriptState.ABORTED)
+        ) {
+            state.clearRefsForPool();
+            ScriptRunner.STATE_POOL.push(state);
+        }
+    }
+
     /**
      *
      * @param script
@@ -79,60 +93,71 @@ export default class ScriptRunner {
      * @param on
      * @param args
      */
-    static init(script: ScriptFile, self: Entity | null = null, target: Entity | null = null, args: ScriptArgument[] | null = []) {
+    static init(script: ScriptFile, self: Entity | null = null, target: Entity | null = null, args: ScriptArgument[] | null = null) {
         if (ACTION_TRACE_FILE && !actionTraceSeen.has(script.name)) {
             actionTraceSeen.add(script.name);
             appendFileSync(ACTION_TRACE_FILE, script.name + '\n');
         }
 
-        const state = new ScriptState(script, args);
+        const pooled = ScriptRunner.STATE_POOL.pop();
+        let state: ScriptState;
+        if (pooled !== undefined) {
+            pooled.reset(script, args);
+            state = pooled;
+        } else {
+            state = new ScriptState(script, args);
+        }
         state.self = self;
 
-        if (self instanceof Player) {
-            state._activePlayer = self;
-            state.pointerAdd(ScriptPointer.ActivePlayer);
-        } else if (self instanceof Npc) {
-            state._activeNpc = self;
-            state.pointerAdd(ScriptPointer.ActiveNpc);
-        } else if (self instanceof Loc) {
-            state._activeLoc = self;
-            state.pointerAdd(ScriptPointer.ActiveLoc);
-        } else if (self instanceof Obj) {
-            state._activeObj = self;
-            state.pointerAdd(ScriptPointer.ActiveObj);
+        if (self !== null) {
+            if (self instanceof Player) {
+                state._activePlayer = self;
+                state.pointerAdd(ScriptPointer.ActivePlayer);
+            } else if (self instanceof Npc) {
+                state._activeNpc = self;
+                state.pointerAdd(ScriptPointer.ActiveNpc);
+            } else if (self instanceof Loc) {
+                state._activeLoc = self;
+                state.pointerAdd(ScriptPointer.ActiveLoc);
+            } else if (self instanceof Obj) {
+                state._activeObj = self;
+                state.pointerAdd(ScriptPointer.ActiveObj);
+            }
         }
 
-        if (target instanceof Player) {
-            if (self instanceof Player) {
-                state._activePlayer2 = target;
-                state.pointerAdd(ScriptPointer.ActivePlayer2);
-            } else {
-                state._activePlayer = target;
-                state.pointerAdd(ScriptPointer.ActivePlayer);
-            }
-        } else if (target instanceof Npc) {
-            if (self instanceof Npc) {
-                state._activeNpc2 = target;
-                state.pointerAdd(ScriptPointer.ActiveNpc2);
-            } else {
-                state._activeNpc = target;
-                state.pointerAdd(ScriptPointer.ActiveNpc);
-            }
-        } else if (target instanceof Loc) {
-            if (self instanceof Loc) {
-                state._activeLoc2 = target;
-                state.pointerAdd(ScriptPointer.ActiveLoc2);
-            } else {
-                state._activeLoc = target;
-                state.pointerAdd(ScriptPointer.ActiveLoc);
-            }
-        } else if (target instanceof Obj) {
-            if (self instanceof Obj) {
-                state._activeObj2 = target;
-                state.pointerAdd(ScriptPointer.ActiveObj2);
-            } else {
-                state._activeObj = target;
-                state.pointerAdd(ScriptPointer.ActiveObj);
+        if (target !== null) {
+            if (target instanceof Player) {
+                if (self instanceof Player) {
+                    state._activePlayer2 = target;
+                    state.pointerAdd(ScriptPointer.ActivePlayer2);
+                } else {
+                    state._activePlayer = target;
+                    state.pointerAdd(ScriptPointer.ActivePlayer);
+                }
+            } else if (target instanceof Npc) {
+                if (self instanceof Npc) {
+                    state._activeNpc2 = target;
+                    state.pointerAdd(ScriptPointer.ActiveNpc2);
+                } else {
+                    state._activeNpc = target;
+                    state.pointerAdd(ScriptPointer.ActiveNpc);
+                }
+            } else if (target instanceof Loc) {
+                if (self instanceof Loc) {
+                    state._activeLoc2 = target;
+                    state.pointerAdd(ScriptPointer.ActiveLoc2);
+                } else {
+                    state._activeLoc = target;
+                    state.pointerAdd(ScriptPointer.ActiveLoc);
+                }
+            } else if (target instanceof Obj) {
+                if (self instanceof Obj) {
+                    state._activeObj2 = target;
+                    state.pointerAdd(ScriptPointer.ActiveObj2);
+                } else {
+                    state._activeObj = target;
+                    state.pointerAdd(ScriptPointer.ActiveObj);
+                }
             }
         }
 
@@ -155,27 +180,123 @@ export default class ScriptRunner {
                 start = performance.now() * 1000;
             }
 
-            while (state.execution === ScriptState.RUNNING) {
-                const opcodes = state.script.opcodes;
+            const table = ScriptRunner.HANDLERS_TABLE;
+            const intStack = state.intStack;
+            let script = state.script;
+            let opcodes = script.opcodes;
+            let intOperands = script.intOperands;
+            let pc = state.pc;
 
-                if (state.pc >= opcodes.length || state.pc < -1) {
-                    throw new Error('Invalid program counter: ' + state.pc + ', max expected: ' + opcodes.length);
+            while (state.execution === ScriptState.RUNNING) {
+                if (pc >= opcodes.length || pc < -1) {
+                    state.pc = pc;
+                    throw new Error('Invalid program counter: ' + pc + ', max expected: ' + opcodes.length);
                 }
 
                 if (state.opcount > 500_000) {
+                    state.pc = pc;
                     throw new Error('Too many instructions');
                 }
 
                 state.opcount++;
 
-                const opcode = opcodes[++state.pc];
-                const handler = ScriptRunner.HANDLERS_TABLE[opcode];
-                if (!handler) {
-                    throw new Error(`Unhandled command ${ScriptOpcodeNameMap.get(opcode) ?? opcode}`);
+                const opcode = opcodes[++pc];
+                switch (opcode) {
+                    case ScriptOpcode.PUSH_CONSTANT_INT:
+                        intStack[state.isp++] = intOperands[pc] | 0;
+                        break;
+                    case ScriptOpcode.PUSH_INT_LOCAL:
+                        intStack[state.isp++] = (state.intLocals[intOperands[pc]] ?? 0) | 0;
+                        break;
+                    case ScriptOpcode.POP_INT_LOCAL: {
+                        const v = intStack[--state.isp];
+                        state.intLocals[intOperands[pc]] = v ? (v | 0) : 0;
+                        break;
+                    }
+                    case ScriptOpcode.BRANCH:
+                        pc += intOperands[pc];
+                        break;
+                    case ScriptOpcode.BRANCH_EQUALS: {
+                        const b = (intStack[--state.isp] ?? 0) | 0;
+                        const a = (intStack[--state.isp] ?? 0) | 0;
+                        if (a === b) pc += intOperands[pc];
+                        break;
+                    }
+                    case ScriptOpcode.BRANCH_NOT: {
+                        const b = (intStack[--state.isp] ?? 0) | 0;
+                        const a = (intStack[--state.isp] ?? 0) | 0;
+                        if (a !== b) pc += intOperands[pc];
+                        break;
+                    }
+                    case ScriptOpcode.BRANCH_LESS_THAN: {
+                        const b = (intStack[--state.isp] ?? 0) | 0;
+                        const a = (intStack[--state.isp] ?? 0) | 0;
+                        if (a < b) pc += intOperands[pc];
+                        break;
+                    }
+                    case ScriptOpcode.BRANCH_GREATER_THAN: {
+                        const b = (intStack[--state.isp] ?? 0) | 0;
+                        const a = (intStack[--state.isp] ?? 0) | 0;
+                        if (a > b) pc += intOperands[pc];
+                        break;
+                    }
+                    case ScriptOpcode.BRANCH_LESS_THAN_OR_EQUALS: {
+                        const b = (intStack[--state.isp] ?? 0) | 0;
+                        const a = (intStack[--state.isp] ?? 0) | 0;
+                        if (a <= b) pc += intOperands[pc];
+                        break;
+                    }
+                    case ScriptOpcode.BRANCH_GREATER_THAN_OR_EQUALS: {
+                        const b = (intStack[--state.isp] ?? 0) | 0;
+                        const a = (intStack[--state.isp] ?? 0) | 0;
+                        if (a >= b) pc += intOperands[pc];
+                        break;
+                    }
+                    case ScriptOpcode.POP_INT_DISCARD:
+                        state.isp--;
+                        break;
+                    case ScriptOpcode.ADD: {
+                        const b = (intStack[--state.isp] ?? 0) | 0;
+                        const a = (intStack[--state.isp] ?? 0) | 0;
+                        intStack[state.isp++] = (a + b) | 0;
+                        break;
+                    }
+                    case ScriptOpcode.SUB: {
+                        const b = (intStack[--state.isp] ?? 0) | 0;
+                        const a = (intStack[--state.isp] ?? 0) | 0;
+                        intStack[state.isp++] = (a - b) | 0;
+                        break;
+                    }
+                    case ScriptOpcode.RETURN:
+                        if (state.fp === 0) {
+                            state.pc = pc;
+                            state.execution = ScriptState.FINISHED;
+                        } else {
+                            state.popFrame();
+                            script = state.script;
+                            opcodes = script.opcodes;
+                            intOperands = script.intOperands;
+                            pc = state.pc;
+                        }
+                        break;
+                    default: {
+                        state.pc = pc;
+                        const handler = table[opcode];
+                        if (!handler) {
+                            throw new Error(`Unhandled command ${ScriptOpcodeNameMap.get(opcode) ?? opcode}`);
+                        }
+                        handler(state);
+                        pc = state.pc;
+                        if (state.script !== script) {
+                            script = state.script;
+                            opcodes = script.opcodes;
+                            intOperands = script.intOperands;
+                        }
+                        break;
+                    }
                 }
-
-                handler(state);
             }
+            state.pc = pc;
 
             if (Environment.node.debugProfile) {
                 const time: number = (performance.now() * 1000 - start) | 0;

@@ -15,7 +15,7 @@ import Npc from '#/engine/entity/Npc.js';
 import { NpcMode } from '#/engine/entity/NpcMode.js';
 import Obj from '#/engine/entity/Obj.js';
 import Player from '#/engine/entity/Player.js';
-import { canTravel, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, ensureSquareCollision, findPath, findPathToEntity, findPathToLoc, isApproached, isZoneAllocated, moveSquareCollision, reachedEntity, reachedLoc, reachedObj, findNaivePath, step1x1NormalAndOcc, step1x1StrategyAndOcc, step2x2NormalAndOcc } from '#/engine/GameMap.js';
+import { canTravel, changeNpcCollision, changeBlockCollision, changePlayerOccCollision, collisionFlags, ensureSquareCollision, findPath, findPathToEntity, findPathToLoc, isApproached, isZoneAllocated, moveSquareCollision, reachedEntity, reachedLoc, reachedObj, findNaivePath } from '#/engine/GameMap.js';
 import ServerTriggerType from '#/engine/script/ServerTriggerType.js';
 import World from '#/engine/World.js';
 import Environment from '#/util/Environment.js';
@@ -25,6 +25,9 @@ type TargetSubject = {
     type: number;
     com: number;
 };
+
+// Indexed by (stepX + 1) + (stepZ + 1) * 3 -> Direction (matches CoordGrid.face).
+const FACE_LUT = new Int8Array([5, 6, 7, 3, -1, 4, 0, 1, 2]);
 
 export type TargetOp = ServerTriggerType | NpcMode;
 
@@ -263,9 +266,9 @@ export default abstract class PathingEntity extends Entity {
                 const packed =
                     this.width === 1
                         ? collisionStrategy === CollisionType.NORMAL
-                            ? step1x1NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask)
-                            : step1x1StrategyAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask, collisionStrategy)
-                        : step2x2NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask);
+                            ? collisionFlags.step1x1NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask)
+                            : collisionFlags.step1x1StrategyAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask, collisionStrategy)
+                        : collisionFlags.step2x2NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask);
                 stepX = (packed & 3) - 1;
                 stepZ = (packed >> 2) - 1;
                 this.x = srcX + stepX;
@@ -280,11 +283,10 @@ export default abstract class PathingEntity extends Entity {
                     if (wpX === this.x && wpZ === this.z) {
                         this.waypointIndex--;
                     }
-                    const focusX: number = this.x + stepX;
-                    const focusZ: number = this.z + stepZ;
-                    this.focus(CoordGrid.fine(focusX, this.width), CoordGrid.fine(focusZ, this.length), false);
+                    this.faceAngleX = ((this.x + stepX) << 1) + this.width;
+                    this.faceAngleZ = ((this.z + stepZ) << 1) + this.length;
                     this.stepsTaken++;
-                    return CoordGrid.face(srcX, srcZ, this.x, this.z);
+                    return FACE_LUT[(stepX + 1) + (stepZ + 1) * 3];
                 }
                 if (wpX === this.x && wpZ === this.z) {
                     this.waypointIndex--;

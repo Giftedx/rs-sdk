@@ -26,7 +26,8 @@ import { NpcQueueRequest } from '#/engine/entity/NpcQueueRequest.js';
 import { NpcStat } from '#/engine/entity/NpcStat.js';
 import PathingEntity from '#/engine/entity/PathingEntity.js';
 import Player from '#/engine/entity/Player.js';
-import { canTravel } from '#/engine/GameMap.js';
+import { canTravel, collisionFlags } from '#/engine/GameMap.js';
+import Environment from '#/util/Environment.js';
 import ScriptFile from '#/engine/script/ScriptFile.js';
 import { HuntIterator } from '#/engine/script/ScriptIterators.js';
 import ScriptPointer from '#/engine/script/ScriptPointer.js';
@@ -38,6 +39,9 @@ import World from '#/engine/World.js';
 import { simAction, simActionOn } from '#/simseed.js';
 import LinkList from '#/datastruct/LinkList.js';
 import { printError } from '#/util/Logger.js';
+
+// Indexed by (stepX + 1) + (stepZ + 1) * 3 -> Direction (matches CoordGrid.face).
+const NPC_FACE_LUT = new Int8Array([5, 6, 7, 3, -1, 4, 0, 1, 2]);
 
 const NPC_MODE_TRIGGER: Partial<Record<NpcMode, ServerTriggerType>> = {
     [NpcMode.OPPLAYER1]: ServerTriggerType.AI_OPPLAYER1,
@@ -313,11 +317,7 @@ export default class Npc extends PathingEntity {
                         this.wander(type.wanderrange);
                     }
                     if (this.waypointIndex !== -1) {
-                        this.processMovement();
-                        if (this.lastTickX !== this.x || this.lastTickZ !== this.z) {
-                            this.lastMovement = World.currentTick + 1;
-                            this.stuckCounter = 0;
-                        }
+                        this.stepFastWalk(type);
                     }
                 }
                 if (this.stuckCounter++ > 500) {
@@ -330,11 +330,7 @@ export default class Npc extends PathingEntity {
             } else if (this.waypointIndex !== -1) {
                 const type = this.getType();
                 if (type.moverestrict !== MoveRestrict.NOMOVE) {
-                    this.processMovement();
-                    if (this.lastTickX !== this.x || this.lastTickZ !== this.z) {
-                        this.lastMovement = World.currentTick + 1;
-                        this.stuckCounter = 0;
-                    }
+                    this.stepFastWalk(type);
                 }
             }
             return;
@@ -470,7 +466,81 @@ export default class Npc extends PathingEntity {
         }
     }
 
-    executeScript(script: ScriptState) {
+    // Fast-path walk step invoked only from turn() when getType() was just synced, moveSpeed === WALK,
+    // walkDir === -1, lastTick === pos, and waypointIndex !== -1.
+    private stepFastWalk(type: NpcType): void {
+        const collisionStrategy = this.cachedCollisionStrategy;
+        const extraFlag = this.cachedBlockWalkFlag;
+        if (collisionStrategy === null || extraFlag === CollisionFlag.NULL) {
+            this.waypointIndex = -1;
+            return;
+        }
+
+        const srcX = this.x;
+        const srcZ = this.z;
+        const wp = this.waypoints[this.waypointIndex];
+        const wpX = (wp >> 14) & 0x3fff;
+        const wpZ = wp & 0x3fff;
+        const dx = srcX === wpX ? 0 : srcX > wpX ? -1 : 1;
+        const dz = srcZ === wpZ ? 0 : srcZ > wpZ ? -1 : 1;
+
+        if (
+            (dx !== 0 || dz !== 0) &&
+            this.moveStrategy !== MoveStrategy.FLY &&
+            !(this.blockWalk === BlockWalk.NONE && type.moverestrict === MoveRestrict.PASSTHRU) &&
+            Environment.node.members &&
+            this.blockWalk !== BlockWalk.PLAYER &&
+            (this.width === 1 || (this.width === 2 && collisionStrategy === CollisionType.NORMAL))
+        ) {
+            const occMask =
+                this.blockWalk === BlockWalk.NPC
+                    ? CollisionFlag.NPC_OCC
+                    : this.blockWalk === BlockWalk.ALL
+                        ? CollisionFlag.NPC_OCC | CollisionFlag.BLOCK_NPC_AND_PLAYERS
+                        : 0;
+            const packed =
+                this.width === 1
+                    ? collisionStrategy === CollisionType.NORMAL
+                        ? collisionFlags.step1x1NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask)
+                        : collisionFlags.step1x1StrategyAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask, collisionStrategy)
+                    : collisionFlags.step2x2NormalAndOcc(this.level, srcX, srcZ, dx, dz, extraFlag, occMask);
+            const stepX = (packed & 3) - 1;
+            const stepZ = (packed >> 2) - 1;
+            this.x = srcX + stepX;
+            this.z = srcZ + stepZ;
+            this.lastStepX = srcX;
+            this.lastStepZ = srcZ;
+            if (stepX !== 0 || stepZ !== 0) {
+                if ((srcX >> 3) !== (this.x >> 3) || (srcZ >> 3) !== (this.z >> 3)) {
+                    World.gameMap.getZone(srcX, srcZ, this.level).leave(this);
+                    World.gameMap.getZone(this.x, this.z, this.level).enter(this);
+                }
+                if (wpX === this.x && wpZ === this.z) {
+                    this.waypointIndex--;
+                }
+                this.faceAngleX = ((this.x + stepX) << 1) + this.width;
+                this.faceAngleZ = ((this.z + stepZ) << 1) + this.length;
+                this.stepsTaken++;
+                this.walkDir = NPC_FACE_LUT[(stepX + 1) + (stepZ + 1) * 3];
+                World.markNpcCleanup(this, 1);
+                this.lastMovement = World.currentTick + 1;
+                this.stuckCounter = 0;
+                return;
+            }
+            if (wpX === this.x && wpZ === this.z) {
+                this.waypointIndex--;
+            }
+            return;
+        }
+
+        this.processMovement();
+        if (this.lastTickX !== this.x || this.lastTickZ !== this.z) {
+            this.lastMovement = World.currentTick + 1;
+            this.stuckCounter = 0;
+        }
+    }
+
+    executeScript(script: ScriptState, releaseOnFinish: boolean = false) {
         const state = ScriptRunner.execute(script);
         if (state !== ScriptState.FINISHED && state !== ScriptState.ABORTED) {
             if (state === ScriptState.WORLD_SUSPENDED) {
@@ -492,6 +562,10 @@ export default class Npc extends PathingEntity {
         if (script.pointerGet(ScriptPointer.ProtectedActivePlayer2) && script._activePlayer2) {
             script._activePlayer2.protect = false;
             script.pointerRemove(ScriptPointer.ProtectedActivePlayer2);
+        }
+
+        if (releaseOnFinish && (state === ScriptState.FINISHED || state === ScriptState.ABORTED) && script !== this.activeScript) {
+            ScriptRunner.release(script);
         }
     }
 
@@ -614,6 +688,7 @@ export default class Npc extends PathingEntity {
                 if (script) {
                     const state = ScriptRunner.init(script, this, null, [this.walktriggerArg]);
                     ScriptRunner.execute(state);
+                    ScriptRunner.release(state);
                 }
             }
 
@@ -793,7 +868,7 @@ export default class Npc extends PathingEntity {
             const type = this.getType();
             const script = ScriptProvider.getByTrigger(ServerTriggerType.AI_TIMER, type.id, type.category);
             if (script) {
-                this.executeScript(ScriptRunner.init(script, this));
+                this.executeScript(ScriptRunner.init(script, this), true);
                 this.timerClock = 0;
             }
         }
@@ -817,7 +892,7 @@ export default class Npc extends PathingEntity {
                 if (script) {
                     const state = ScriptRunner.init(script, this, null, request.args);
                     state.lastInt = request.lastInt;
-                    this.executeScript(state);
+                    this.executeScript(state, true);
                 }
             }
         }
@@ -1181,14 +1256,14 @@ export default class Npc extends PathingEntity {
         // Run opTrigger
         if (this.checkOpTrigger() && this.inOperableDistance(this.target) && (this.target instanceof PathingEntity || allowOpScenery)) {
             if (script) {
-                this.executeScript(ScriptRunner.init(script, this, this.target));
+                this.executeScript(ScriptRunner.init(script, this, this.target), true);
             }
             return true;
         }
         // Run apTrigger
         else if (this.checkApTrigger() && this.inApproachDistance(type.attackrange, this.target)) {
             if (script) {
-                this.executeScript(ScriptRunner.init(script, this, this.target));
+                this.executeScript(ScriptRunner.init(script, this, this.target), true);
             }
             return true;
         }
