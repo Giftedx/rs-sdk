@@ -769,12 +769,50 @@ class World {
         // - npc hunt players if not busy
         if (this.getTotalPlayers() > 0) {
             const observed = rsbuf.getObservedNpcIds();
-            for (let i = 0; i < observed.length; i++) {
-                const npc = this.npcs.get(observed[i]);
-                if (npc && npc.isActive && npc.huntMode !== -1 && rsbuf.getNpcObservers(npc.nid) > 0) {
-                    const hunt = HuntType.get(npc.huntMode);
-                    if (hunt && hunt.type === HuntModeType.PLAYER) {
-                        npc.huntAll(hunt);
+            if (observed.length > 0) {
+                let pCount = 0;
+                let p0x = 0, p0z = 0, p0y = 0;
+                let p1x = 0, p1z = 0, p1y = 0;
+                let p2x = 0, p2z = 0, p2y = 0;
+                let p3x = 0, p3z = 0, p3y = 0;
+                for (const player of this.playerLoop.all()) {
+                    if (pCount === 0) { p0x = player.x; p0z = player.z; p0y = player.level; }
+                    else if (pCount === 1) { p1x = player.x; p1z = player.z; p1y = player.level; }
+                    else if (pCount === 2) { p2x = player.x; p2z = player.z; p2y = player.level; }
+                    else if (pCount === 3) { p3x = player.x; p3z = player.z; p3y = player.level; }
+                    pCount++;
+                    if (pCount > 4) break;
+                }
+                const obsCounts = rsbuf.NPC_OBSERVERS;
+                for (let i = 0; i < observed.length; i++) {
+                    const nid = observed[i];
+                    if (obsCounts[nid] <= 0) continue;
+                    const npc = this.npcs.get(nid);
+                    if (npc && npc.isActive && npc.huntMode !== -1) {
+                        const hunt = HuntType.get(npc.huntMode);
+                        if (hunt && hunt.type === HuntModeType.PLAYER) {
+                            npc.huntTarget = null;
+                            const r = npc.huntrange;
+                            if (npc.huntClock < hunt.rate - 1 || r < 1) {
+                                continue;
+                            }
+                            if (pCount === 1) {
+                                if (npc.level !== p0y || Math.abs(npc.x - p0x) > r || Math.abs(npc.z - p0z) > r) {
+                                    continue;
+                                }
+                            } else if (pCount <= 4 && pCount > 0) {
+                                const ny = npc.level, nx = npc.x, nz = npc.z;
+                                const inRange =
+                                    (ny === p0y && Math.abs(nx - p0x) <= r && Math.abs(nz - p0z) <= r) ||
+                                    (pCount > 1 && ny === p1y && Math.abs(nx - p1x) <= r && Math.abs(nz - p1z) <= r) ||
+                                    (pCount > 2 && ny === p2y && Math.abs(nx - p2x) <= r && Math.abs(nz - p2z) <= r) ||
+                                    (pCount > 3 && ny === p3y && Math.abs(nx - p3x) <= r && Math.abs(nz - p3z) <= r);
+                                if (!inRange) {
+                                    continue;
+                                }
+                            }
+                            npc.huntAll(hunt);
+                        }
                     }
                 }
             }
@@ -1462,7 +1500,9 @@ class World {
             const level = npc.level;
             if (npc.masks === 0 && observed[npc.nid] === 0) {
                 let near = false;
-                if (pCount === 1) {
+                if (pCount === 0) {
+                    near = false;
+                } else if (pCount === 1) {
                     near = level === p0y && zx >= p0zxMin && zx <= p0zxMax && zz >= p0zzMin && zz <= p0zzMax;
                 } else if (pCount <= 4) {
                     near =

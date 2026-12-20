@@ -513,6 +513,7 @@ export class ActionExecutor {
     // Wait for the server to open the count dialog (P_COUNTDIALOG), then submit the value
     private async waitForCountDialogAndSubmit(amount: number, successMsg: string): Promise<ActionResult> {
         const deadline = Date.now() + 5000;
+        const waiter = (this.client as unknown as { waitForChatBackInput?: (ms: number) => Promise<void> }).waitForChatBackInput;
         while (Date.now() < deadline) {
             if (this.client.isChatBackInputOpen()) {
                 const ok = this.client.submitCountDialog(amount);
@@ -521,7 +522,13 @@ export class ActionExecutor {
                 }
                 return { success: false, message: 'Failed to submit count dialog' };
             }
-            await new Promise(resolve => setTimeout(resolve, 50));
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) break;
+            if (typeof waiter === 'function') {
+                await waiter.call(this.client, remaining);
+            } else {
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
         }
         return { success: false, message: 'Timeout waiting for count dialog' };
     }

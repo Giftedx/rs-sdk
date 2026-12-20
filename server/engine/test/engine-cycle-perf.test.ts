@@ -244,3 +244,49 @@ test('rsbuf.moveNpcZone followed by computeNpc produces byte-identical npcInfo t
     expect(Buffer.from(lazy).equals(Buffer.from(eager))).toBe(true);
 });
 
+test('rsbuf.npcInfo rebuild and teleport decrement NPC_OBSERVERS and clean getObservedNpcIds', () => {
+    const pid = 2003;
+    const nidNear = 15003;
+    const nidFar = 15004;
+    rsbuf.addPlayer(pid);
+    rsbuf.addNpc(nidNear, 42);
+    rsbuf.addNpc(nidFar, 43);
+    try {
+        // Place player and nidNear at (3220, 3220), nidFar at (2600, 3300).
+        rsbuf.computeNpc(3220, 0, 3220, nidNear, 42, false, false, -1, -1, true, 0, -1, -1, -1, 6441, 6441, -1, -1, -1, -1, 10, 10, -1, -1, null, -1, -1, -1);
+        rsbuf.computeNpc(2600, 0, 3300, nidFar, 43, false, false, -1, -1, true, 0, -1, -1, -1, 5201, 6601, -1, -1, -1, -1, 10, 10, -1, -1, null, -1, -1, -1);
+        rsbuf.computePlayer(3220, 0, 3220, 3220, 3220, pid, true, true, -1, -1, rsbuf.Visibility.DEFAULT, true, 0, new Uint8Array(0), -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 10, -1, -1, null, null, -1, -1, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+
+        rsbuf.npcInfo(0, pid, 0, 0, true);
+        expect(rsbuf.NPC_OBSERVERS[nidNear]).toBe(1);
+        expect(rsbuf.NPC_OBSERVERS[nidFar]).toBe(0);
+        expect(rsbuf.getObservedNpcIds()).toContain(nidNear);
+        expect(rsbuf.getObservedNpcIds()).not.toContain(nidFar);
+
+        // Same-area rebuild must NOT double-count observers (previously leaked 1 -> 2).
+        rsbuf.npcInfo(0, pid, 0, 0, true);
+        expect(rsbuf.NPC_OBSERVERS[nidNear]).toBe(1);
+
+        // Teleport far away (dx > 15) must decrement nidNear to 0 and observe nidFar.
+        rsbuf.computePlayer(2600, 0, 3300, 2600, 3300, pid, true, true, -1, -1, rsbuf.Visibility.DEFAULT, true, 0, new Uint8Array(0), -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 10, -1, -1, null, null, -1, -1, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+        rsbuf.npcInfo(0, pid, 620, 80, true);
+        expect(rsbuf.NPC_OBSERVERS[nidNear]).toBe(0);
+        expect(rsbuf.NPC_OBSERVERS[nidFar]).toBe(1);
+        expect(rsbuf.getObservedNpcIds()).not.toContain(nidNear);
+        expect(rsbuf.getObservedNpcIds()).toContain(nidFar);
+
+        // Teleport to empty coords: both dropped cleanly and cached list stays sorted/empty of these ids.
+        rsbuf.computePlayer(2000, 0, 2000, 2000, 2000, pid, true, true, -1, -1, rsbuf.Visibility.DEFAULT, true, 0, new Uint8Array(0), -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 10, 10, -1, -1, null, null, -1, -1, 0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
+        rsbuf.npcInfo(0, pid, 600, 1300, true);
+        expect(rsbuf.NPC_OBSERVERS[nidNear]).toBe(0);
+        expect(rsbuf.NPC_OBSERVERS[nidFar]).toBe(0);
+        expect(rsbuf.getObservedNpcIds()).not.toContain(nidNear);
+        expect(rsbuf.getObservedNpcIds()).not.toContain(nidFar);
+    } finally {
+        rsbuf.removePlayer(pid);
+        rsbuf.removeNpc(nidNear);
+        rsbuf.removeNpc(nidFar);
+        rsbuf.cleanup();
+    }
+});
+

@@ -278,6 +278,12 @@ export class NpcInfoEncoder {
     encode(pos: number, renderer: NpcRenderer, npcs: Array<Npc | null>, map: ZoneMap, player: Player, dx: number, dz: number, rebuild: boolean): Uint8Array {
         const build = player.build;
         if (rebuild || dx > BuildArea.PREFERRED_VIEW_DISTANCE || dz > BuildArea.PREFERRED_VIEW_DISTANCE) {
+            for (const nid of build.npcs.iter()) {
+                const other = npcs[nid];
+                if (other) {
+                    decNpcObservers(other);
+                }
+            }
             build.rebuildNpcs();
         }
 

@@ -82,7 +82,6 @@ export default class Npc extends PathingEntity {
     private cachedHuntMode: number = -2;
     private cachedHuntIsPlayer: boolean = false;
 
-    _syncPacked: number = -1;
     _syncX: number = -1;
     _syncZ: number = -1;
     _syncLevel: number = -1;
@@ -373,7 +372,6 @@ export default class Npc extends PathingEntity {
         this.huntTarget = null;
         this.queue.clear();
         this.cachedHuntMode = -2;
-        this._syncPacked = -1;
         this._syncX = -1;
         this._syncZ = -1;
         this._syncLevel = -1;
