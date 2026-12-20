@@ -391,7 +391,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
     }
 
     if (rebuildCategory) {
-        const dat = Packet.alloc(1);
+        const dat = Packet.alloc(2);
         dat.p2(CategoryPack.size);
         for (let i = 0; i < CategoryPack.size; i++) {
             dat.p1(1);
@@ -608,7 +608,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, -2029399626);
+                return Packet.checkcrc(client.data, 0, client.pos, -242638514);
             }
         );
     }
@@ -633,8 +633,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                // rs-sdk appends grand_exchange_booth (loc5116); the first5116 records retain canonical CRC -795412965.
-                return Packet.checkcrc(client.data, 0, client.pos, 1515714638);
+                return Packet.checkcrc(client.data, 0, client.pos, 1377440186);
             }
         );
     }
@@ -684,7 +683,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, 1145838588);
+                return Packet.checkcrc(client.data, 0, client.pos, 1927097609);
             }
         );
     }
@@ -709,8 +708,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                // Appended grand_exchange_teller; canonical prefix CRC 424938091.
-                return Packet.checkcrc(client.data, 0, client.pos, 2103202885);
+                return Packet.checkcrc(client.data, 0, client.pos, -1876300755);
             }
         );
     }
@@ -735,7 +733,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, -1719898956);
+                return Packet.checkcrc(client.data, 0, client.pos, 272247075);
             }
         );
     }
@@ -785,7 +783,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                // Extended through bot_delayed 1003 (rs-sdk reserved ids 1000+); canonical prefix CRC 266133304.
+                // Includes the fork's bot_delayed varp at 1003 after the upstream slots.
                 return Packet.checkcrc(client.data, 0, client.pos, 1029493292);
             }
         );
@@ -811,7 +809,7 @@ export async function packConfigs(cache: FileStream, modelFlags: number[]) {
                 idx.release();
             },
             (client: Packet, _server: Packet): boolean => {
-                return Packet.checkcrc(client.data, 0, client.pos, -1746090972);
+                return Packet.checkcrc(client.data, 0, client.pos, 1971565050);
             }
         );
     }

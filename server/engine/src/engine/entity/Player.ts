@@ -2037,7 +2037,8 @@ export default class Player extends PathingEntity {
             return;
         }
 
-        const multi = allowMulti ? Environment.node.xpRate : 1;
+        const rate = stat === PlayerStat.SLAYER ? Environment.node.slayerXpRate : Environment.node.xpRate;
+        const multi = allowMulti ? rate : 1;
         this.stats[stat] += xp * multi;
 
         // cap to 200m, this is represented as "2 billion" because we use 32-bit signed integers and divide by 10 to give us a decimal point
@@ -2087,8 +2088,8 @@ export default class Player extends PathingEntity {
             if (currMilestone > prevMilestone) {
                 this.addSessionLog(LoggerEventType.ADVENTURE, `Reached total level ${currMilestone * milestone}`);
             }
-            if (total === 1881) {
-                this.addSessionLog(LoggerEventType.ADVENTURE, 'Reached total level 1881 - you beat p2p!');
+            if (total === 1980) {
+                this.addSessionLog(LoggerEventType.ADVENTURE, 'Reached total level 1980 - you beat p2p!');
             }
             if (freeTotal === 1485) {
                 this.addSessionLog(LoggerEventType.ADVENTURE, 'Reached total level 1485 - you beat f2p!');

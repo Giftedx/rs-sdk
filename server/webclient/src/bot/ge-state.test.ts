@@ -1,13 +1,15 @@
+import './test-browser.js';
 import { afterEach, expect, test } from 'bun:test';
 import '../lite/dom-shim.js';
 import IfType from '#/config/IfType.js';
-import { Client } from '#/client/Client.js';
 import { getInterfaceOptions, searchGE } from '../lite/actions.js';
 import { collectGEState } from './ge-state.js';
 import type { GEState } from '../../../../sdk/ge-types.js';
 import Packet from '#/io/Packet.js';
 import { MarketSearchInput } from '../client/MarketSearchInput.js';
 import { ClientProt } from '#/io/ClientProt.js';
+// Static imports link the audio module before the test browser has installed its mocks.
+const { Client } = await import('#/client/Client.js');
 const original = IfType.list;
 afterEach(() => {
     IfType.list = original;
