@@ -1,3 +1,4 @@
+import './test-browser.js';
 import { describe, expect, test } from 'bun:test';
 import { ActionExecutor } from './ActionExecutor.js';
 

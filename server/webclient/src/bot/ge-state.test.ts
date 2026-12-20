@@ -1,3 +1,4 @@
+import './test-browser.js';
 import { afterEach, expect, test } from 'bun:test';
 import '../lite/dom-shim.js';
 import IfType from '#/config/IfType.js';
