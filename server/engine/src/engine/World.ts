@@ -1033,7 +1033,7 @@ class World {
             if (!npc.delayed) {
                 request.unlink();
                 const state = ScriptRunner.init(request.script, npc);
-                npc.executeScript(state);
+                npc.executeScript(state, true);
             }
         }
     }
@@ -1056,31 +1056,31 @@ class World {
                 for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) near.add((cx + dx) * 65536 + cz + dz);
             }
         }
-        const cache = this.npcs.prepareActiveCache();
-        const v = this.npcs.getActiveVersion();
-        const cachedIds = this.npcs.getActiveIds();
-        for (let i = 0; i < cache.length; i++) {
-            const npc = cache[i];
-            if (!near || near.has(Math.floor(npc.x / SIM_NPC_NEAR) * 65536 + Math.floor(npc.z / SIM_NPC_NEAR))) {
+        const npcs = this.npcs;
+        const cache = npcs.prepareActiveCache();
+        const v = npcs.getActiveVersion();
+        const cachedIds = npcs.getActiveIds();
+        const len = cache.length;
+        if (near === null) {
+            for (let i = 0; i < len; i++) {
+                const npc = cache[i];
                 try {
                     npc.turn();
                 } catch (err) {
                     console.error(err);
                     this.removeNpc(npc, 0);
                 }
-            }
-            if (this.npcs.getActiveVersion() !== v) {
-                const ids = this.npcs.getSlotIds();
-                for (let id = cachedIds[i] + 1; id < ids.length; id++) {
-                    const index = ids[id];
-                    if (index === -1) {
-                        continue;
-                    }
-                    const remaining = this.npcs[index];
-                    if (typeof remaining === 'undefined') {
-                        continue;
-                    }
-                    if (!near || near.has(Math.floor(remaining.x / SIM_NPC_NEAR) * 65536 + Math.floor(remaining.z / SIM_NPC_NEAR))) {
+                if (npcs.getActiveVersion() !== v) {
+                    const ids = npcs.getSlotIds();
+                    for (let id = cachedIds[i] + 1; id < ids.length; id++) {
+                        const index = ids[id];
+                        if (index === -1) {
+                            continue;
+                        }
+                        const remaining = npcs[index];
+                        if (typeof remaining === 'undefined') {
+                            continue;
+                        }
                         try {
                             remaining.turn();
                         } catch (err) {
@@ -1088,8 +1088,42 @@ class World {
                             this.removeNpc(remaining, 0);
                         }
                     }
+                    break;
                 }
-                break;
+            }
+        } else {
+            for (let i = 0; i < len; i++) {
+                const npc = cache[i];
+                if (near.has(Math.floor(npc.x / SIM_NPC_NEAR) * 65536 + Math.floor(npc.z / SIM_NPC_NEAR))) {
+                    try {
+                        npc.turn();
+                    } catch (err) {
+                        console.error(err);
+                        this.removeNpc(npc, 0);
+                    }
+                }
+                if (npcs.getActiveVersion() !== v) {
+                    const ids = npcs.getSlotIds();
+                    for (let id = cachedIds[i] + 1; id < ids.length; id++) {
+                        const index = ids[id];
+                        if (index === -1) {
+                            continue;
+                        }
+                        const remaining = npcs[index];
+                        if (typeof remaining === 'undefined') {
+                            continue;
+                        }
+                        if (near.has(Math.floor(remaining.x / SIM_NPC_NEAR) * 65536 + Math.floor(remaining.z / SIM_NPC_NEAR))) {
+                            try {
+                                remaining.turn();
+                            } catch (err) {
+                                console.error(err);
+                                this.removeNpc(remaining, 0);
+                            }
+                        }
+                    }
+                    break;
+                }
             }
         }
         this.cycleStats[WorldStat.NPC] = Date.now() - start;
@@ -2502,6 +2536,30 @@ class World {
         }
 
         return count;
+    }
+
+    hasPlayerNear(level: number, x: number, z: number, distance: number): boolean {
+        if (distance < 0) {
+            return false;
+        }
+        const buckets = this.playerLoop.buckets;
+        let seen = 0;
+        for (let b = 0; b < buckets.length; b++) {
+            const sentinel = buckets[b];
+            for (let node = sentinel.next as Player | null; node !== null && node !== sentinel; node = node.next as Player | null) {
+                seen++;
+                if (node.level === level && Math.abs(node.x - x) <= distance && Math.abs(node.z - z) <= distance) {
+                    return true;
+                }
+                if (seen > 16) {
+                    return this.gameMap.getZoneGrid(level).isFlagged(x >> 3, z >> 3, (1 + distance / 8) | 0);
+                }
+            }
+        }
+        if (seen > 0) {
+            return false;
+        }
+        return this.getTotalPlayers() > 0 && this.gameMap.getZoneGrid(level).isFlagged(x >> 3, z >> 3, (1 + distance / 8) | 0);
     }
 
     // players[] is what getTotalPlayers() counts, and that count gates logins (world full /

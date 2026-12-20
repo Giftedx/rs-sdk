@@ -12,6 +12,7 @@ import Obj from '#/engine/entity/Obj.js';
 import type Player from '#/engine/entity/Player.js';
 import { isLineOfSight, isLineOfWalk } from '#/engine/GameMap.js';
 import World from '#/engine/World.js';
+import type DoublyLinkable from '#/datastruct/DoublyLinkable.js';
 import type Zone from '#/engine/zone/Zone.js';
 
 const DONE: IteratorResult<never> = { value: undefined as never, done: true };
@@ -138,7 +139,7 @@ export class HuntIterator extends ZoneScanIterator<Entity> {
 
     protected override canScan(): boolean {
         if (this.type === HuntModeType.PLAYER) {
-            return World.getTotalPlayers() > 0 && World.gameMap.getZoneGrid(this.level).isFlagged(this.centerX, this.centerZ, this.radius);
+            return World.hasPlayerNear(this.level, this.x, this.z, this.distance);
         }
         return this.type === HuntModeType.NPC || this.type === HuntModeType.OBJ || this.type === HuntModeType.SCENERY;
     }
@@ -233,7 +234,7 @@ export class PlayerHuntAllCommandIterator extends ZoneScanIterator<Player> {
     }
 
     protected override canScan(): boolean {
-        return World.getTotalPlayers() > 0 && World.gameMap.getZoneGrid(this.level).isFlagged(this.centerX, this.centerZ, this.radius);
+        return World.hasPlayerNear(this.level, this.x, this.z, this.distance);
     }
 
     protected getZoneIter(zone: Zone): IterableIterator<Player> | null {
@@ -254,10 +255,102 @@ export class PlayerHuntAllCommandIterator extends ZoneScanIterator<Player> {
     }
 }
 
+abstract class ZoneNpcScanIterator implements IterableIterator<Npc> {
+    protected readonly tick: number;
+    protected readonly level: number;
+    protected readonly minX: number;
+    protected readonly maxX: number;
+    protected readonly minZ: number;
+    protected readonly maxZ: number;
+
+    private xCur: number = 0;
+    private zCur: number = 0;
+    private sentinel: DoublyLinkable | null = null;
+    private nextNode: DoublyLinkable | null = null;
+    private initialized: boolean = false;
+    private done: boolean = false;
+
+    protected constructor(tick: number, level: number, x: number, z: number, distance: number, singleZone: boolean = false) {
+        this.tick = tick;
+        this.level = level;
+        const centerX = CoordGrid.zone(x);
+        const centerZ = CoordGrid.zone(z);
+        const radius = singleZone ? 0 : (1 + distance / 8) | 0;
+        this.maxX = singleZone ? centerX : centerX + radius;
+        this.minX = singleZone ? centerX : centerX - radius;
+        this.maxZ = singleZone ? centerZ : centerZ + radius;
+        this.minZ = singleZone ? centerZ : centerZ - radius;
+    }
+
+    protected abstract get tickError(): string;
+
+    protected canScan(): boolean {
+        return true;
+    }
+
+    protected abstract accept(npc: Npc): boolean;
+
+    [Symbol.iterator](): IterableIterator<Npc> {
+        return this;
+    }
+
+    next(): IteratorResult<Npc> {
+        if (this.done) {
+            return DONE;
+        }
+        if (!this.initialized) {
+            this.initialized = true;
+            if (!this.canScan()) {
+                this.done = true;
+                return DONE;
+            }
+            this.xCur = this.maxX;
+            this.zCur = this.maxZ;
+        }
+
+        while (true) {
+            while (this.nextNode === null || this.nextNode === this.sentinel) {
+                if (this.zCur < this.minZ) {
+                    this.xCur--;
+                    this.zCur = this.maxZ;
+                }
+                if (this.xCur < this.minX) {
+                    this.done = true;
+                    return DONE;
+                }
+                const zone = World.gameMap.getZoneIfPresent(this.xCur << 3, this.zCur << 3, this.level);
+                this.zCur--;
+                if (!zone || zone.totalNpcs === 0) {
+                    continue;
+                }
+                const list = zone.getNpcList();
+                const sentinel = list.getSentinel();
+                const tail = sentinel.prev2;
+                if (tail !== null && tail !== sentinel) {
+                    this.sentinel = sentinel;
+                    this.nextNode = tail;
+                }
+            }
+
+            const npc = this.nextNode as Npc;
+            this.nextNode = npc.prev2;
+            if (!npc.isValid()) {
+                continue;
+            }
+            if (World.currentTick > this.tick) {
+                throw new Error(this.tickError);
+            }
+            if (this.accept(npc)) {
+                return { value: npc, done: false };
+            }
+        }
+    }
+}
+
 /**
  * This iterator powers the `npc_huntall` RuneScript command.
  */
-export class NpcHuntAllCommandIterator extends ZoneScanIterator<Npc> {
+export class NpcHuntAllCommandIterator extends ZoneNpcScanIterator {
     // a radius of 1 will loop 9 zones
     // a radius of 2 will loop 25 zones
     // a radius of 3 will loop 49 zones
@@ -278,10 +371,6 @@ export class NpcHuntAllCommandIterator extends ZoneScanIterator<Npc> {
         return '[HuntIterator] tried to use an old iterator. Create a new iterator instead.';
     }
 
-    protected getZoneIter(zone: Zone): IterableIterator<Npc> | null {
-        return zone.totalNpcs > 0 ? zone.getAllNpcsSafe(true) : null;
-    }
-
     protected accept(npc: Npc): boolean {
         const npcType: NpcType = NpcType.get(npc.type);
         if (!npcType.op || !npcType.op[1]) {
@@ -300,7 +389,7 @@ export class NpcHuntAllCommandIterator extends ZoneScanIterator<Npc> {
     }
 }
 
-export class NpcIterator extends ZoneScanIterator<Npc> {
+export class NpcIterator extends ZoneNpcScanIterator {
     private readonly x: number;
     private readonly z: number;
     private readonly distance: number;
@@ -324,10 +413,6 @@ export class NpcIterator extends ZoneScanIterator<Npc> {
 
     protected override canScan(): boolean {
         return this.type === NpcIteratorType.ZONE || this.type === NpcIteratorType.DISTANCE;
-    }
-
-    protected getZoneIter(zone: Zone): IterableIterator<Npc> | null {
-        return zone.totalNpcs > 0 ? zone.getAllNpcsSafe(true) : null;
     }
 
     protected accept(npc: Npc): boolean {

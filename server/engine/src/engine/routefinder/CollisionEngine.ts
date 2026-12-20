@@ -478,23 +478,70 @@ export default class CollisionEngine {
             return (stepX + 1) | ((stepZ + 1) << 2);
         }
 
-        // Zone-border path: still avoids duplicate cardinal lookups on blocked tiles.
+        // Zone-border path: inline srcZone + neighbor zone lookups and occupancy writes without calling get/moveSquare/ensureSquare.
+        const yBits = (y & 0x3) << 22;
+        const srcZx = (srcX >> 3) & 0x7ff;
+        const srcZz = (srcZ >> 3) & 0x7ff;
+        const srcIdx = srcZx | (srcZz << 11) | yBits;
+        const srcPage = this.pages[srcIdx >>> 12];
+        const srcZone: Uint32Array | undefined = srcPage ? srcPage[srcIdx & 0xfff] : undefined;
+        let dstIdx = srcIdx;
+        let dstZone: Uint32Array | undefined = srcZone;
+
         if (dz === 0) {
+            const tx = srcX + dx;
+            const tIdx = ((tx >> 3) & 0x7ff) | (srcZz << 11) | yBits;
+            const tp = this.pages[tIdx >>> 12];
+            const tz: Uint32Array | undefined = tp ? tp[tIdx & 0xfff] : undefined;
             const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
-            if ((this.get(srcX + dx, srcZ, y) & bx) === 0) {
+            if (tz !== undefined && (tz[(tx & 7) | (lz << 3)] & bx) === 0) {
                 stepX = dx;
+                dstIdx = tIdx;
+                dstZone = tz;
             }
         } else if (dx === 0) {
+            const tzCoord = srcZ + dz;
+            const tIdx = srcZx | (((tzCoord >> 3) & 0x7ff) << 11) | yBits;
+            const tp = this.pages[tIdx >>> 12];
+            const tz: Uint32Array | undefined = tp ? tp[tIdx & 0xfff] : undefined;
             const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
-            if ((this.get(srcX, srcZ + dz, y) & bz) === 0) {
+            if (tz !== undefined && (tz[lx | ((tzCoord & 7) << 3)] & bz) === 0) {
                 stepZ = dz;
+                dstIdx = tIdx;
+                dstZone = tz;
             }
         } else {
+            const tx = srcX + dx;
+            const tzCoord = srcZ + dz;
+            const txIdx = (nx & ~7) === 0 ? srcIdx : (((tx >> 3) & 0x7ff) | (srcZz << 11) | yBits);
+            let zX: Uint32Array | undefined = srcZone;
+            if (txIdx !== srcIdx) {
+                const xp = this.pages[txIdx >>> 12];
+                zX = xp ? xp[txIdx & 0xfff] : undefined;
+            }
             const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
+            const okX = zX !== undefined && (zX[(tx & 7) | (lz << 3)] & bx) === 0;
+
+            const tzIdx = (nz & ~7) === 0 ? srcIdx : (srcZx | (((tzCoord >> 3) & 0x7ff) << 11) | yBits);
+            let zZ: Uint32Array | undefined = srcZone;
+            if (tzIdx !== srcIdx) {
+                const zp = this.pages[tzIdx >>> 12];
+                zZ = zp ? zp[tzIdx & 0xfff] : undefined;
+            }
             const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
-            const okX = (this.get(srcX + dx, srcZ, y) & bx) === 0;
-            const okZ = (this.get(srcX, srcZ + dz, y) & bz) === 0;
+            const okZ = zZ !== undefined && (zZ[lx | ((tzCoord & 7) << 3)] & bz) === 0;
+
             if (okX && okZ) {
+                const tdIdx = ((tx >> 3) & 0x7ff) | (((tzCoord >> 3) & 0x7ff) << 11) | yBits;
+                let zD: Uint32Array | undefined;
+                if (tdIdx === txIdx) {
+                    zD = zX;
+                } else if (tdIdx === tzIdx) {
+                    zD = zZ;
+                } else {
+                    const dp = this.pages[tdIdx >>> 12];
+                    zD = dp ? dp[tdIdx & 0xfff] : undefined;
+                }
                 const bd =
                     (dx < 0
                         ? dz < 0
@@ -503,24 +550,54 @@ export default class CollisionEngine {
                         : dz < 0
                             ? CollisionFlag.BLOCK_SOUTH_EAST
                             : CollisionFlag.BLOCK_NORTH_EAST) | extraFlag;
-                if ((this.get(srcX + dx, srcZ + dz, y) & bd) === 0) {
+                if (zD !== undefined && (zD[(tx & 7) | ((tzCoord & 7) << 3)] & bd) === 0) {
                     stepX = dx;
                     stepZ = dz;
+                    dstIdx = tdIdx;
+                    dstZone = zD;
                 } else {
                     stepX = dx;
+                    dstIdx = txIdx;
+                    dstZone = zX;
                 }
             } else if (okX) {
                 stepX = dx;
+                dstIdx = txIdx;
+                dstZone = zX;
             } else if (okZ) {
                 stepZ = dz;
+                dstIdx = tzIdx;
+                dstZone = zZ;
             }
         }
 
         if (occMask !== 0) {
+            const srcTile = lx | (lz << 3);
             if (stepX !== 0 || stepZ !== 0) {
-                this.moveSquare(srcX, srcZ, y, srcX + stepX, srcZ + stepZ, y, 1, occMask);
+                const dstTile = ((srcX + stepX) & 7) | (((srcZ + stepZ) & 7) << 3);
+                if (dstIdx === srcIdx) {
+                    if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                    dstZone![srcTile] = (dstZone![srcTile] & ~occMask) >>> 0;
+                    dstZone![dstTile] = (dstZone![dstTile] | occMask) >>> 0;
+                } else {
+                    if (srcZone !== undefined) {
+                        if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                        srcZone[srcTile] = (srcZone[srcTile] & ~occMask) >>> 0;
+                    } else {
+                        const alloc = this.allocateIfAbsentByIndex(srcIdx);
+                        alloc[srcTile] = (alloc[srcTile] & ~occMask) >>> 0;
+                    }
+                    if (this.dirtyPages !== null) this.markDirty(dstIdx);
+                    dstZone![dstTile] = (dstZone![dstTile] | occMask) >>> 0;
+                }
+            } else if (srcZone !== undefined) {
+                if ((srcZone[srcTile] & occMask) !== occMask) {
+                    if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                    srcZone[srcTile] = (srcZone[srcTile] | occMask) >>> 0;
+                }
             } else {
-                this.ensureSquare(srcX, srcZ, y, 1, occMask);
+                const alloc = this.allocateIfAbsentByIndex(srcIdx);
+                alloc[srcTile] = (alloc[srcTile] | occMask) >>> 0;
             }
         }
         return (stepX + 1) | ((stepZ + 1) << 2);
@@ -607,22 +684,69 @@ export default class CollisionEngine {
             return (stepX + 1) | ((stepZ + 1) << 2);
         }
 
+        const yBits = (y & 0x3) << 22;
+        const srcZx = (srcX >> 3) & 0x7ff;
+        const srcZz = (srcZ >> 3) & 0x7ff;
+        const srcIdx = srcZx | (srcZz << 11) | yBits;
+        const srcPage = this.pages[srcIdx >>> 12];
+        const srcZone: Uint32Array | undefined = srcPage ? srcPage[srcIdx & 0xfff] : undefined;
+        let dstIdx = srcIdx;
+        let dstZone: Uint32Array | undefined = srcZone;
+
         if (dz === 0) {
+            const tx = srcX + dx;
+            const tIdx = ((tx >> 3) & 0x7ff) | (srcZz << 11) | yBits;
+            const tp = this.pages[tIdx >>> 12];
+            const tz: Uint32Array | undefined = tp ? tp[tIdx & 0xfff] : undefined;
             const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
-            if (canMove(collision, this.get(srcX + dx, srcZ, y), bx)) {
+            if (tz !== undefined && canMove(collision, tz[(tx & 7) | (lz << 3)], bx)) {
                 stepX = dx;
+                dstIdx = tIdx;
+                dstZone = tz;
             }
         } else if (dx === 0) {
+            const tzCoord = srcZ + dz;
+            const tIdx = srcZx | (((tzCoord >> 3) & 0x7ff) << 11) | yBits;
+            const tp = this.pages[tIdx >>> 12];
+            const tz: Uint32Array | undefined = tp ? tp[tIdx & 0xfff] : undefined;
             const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
-            if (canMove(collision, this.get(srcX, srcZ + dz, y), bz)) {
+            if (tz !== undefined && canMove(collision, tz[lx | ((tzCoord & 7) << 3)], bz)) {
                 stepZ = dz;
+                dstIdx = tIdx;
+                dstZone = tz;
             }
         } else {
+            const tx = srcX + dx;
+            const tzCoord = srcZ + dz;
+            const txIdx = (nx & ~7) === 0 ? srcIdx : (((tx >> 3) & 0x7ff) | (srcZz << 11) | yBits);
+            let zX: Uint32Array | undefined = srcZone;
+            if (txIdx !== srcIdx) {
+                const xp = this.pages[txIdx >>> 12];
+                zX = xp ? xp[txIdx & 0xfff] : undefined;
+            }
             const bx = (dx < 0 ? CollisionFlag.BLOCK_WEST : CollisionFlag.BLOCK_EAST) | extraFlag;
+            const okX = zX !== undefined && canMove(collision, zX[(tx & 7) | (lz << 3)], bx);
+
+            const tzIdx = (nz & ~7) === 0 ? srcIdx : (srcZx | (((tzCoord >> 3) & 0x7ff) << 11) | yBits);
+            let zZ: Uint32Array | undefined = srcZone;
+            if (tzIdx !== srcIdx) {
+                const zp = this.pages[tzIdx >>> 12];
+                zZ = zp ? zp[tzIdx & 0xfff] : undefined;
+            }
             const bz = (dz < 0 ? CollisionFlag.BLOCK_SOUTH : CollisionFlag.BLOCK_NORTH) | extraFlag;
-            const okX = canMove(collision, this.get(srcX + dx, srcZ, y), bx);
-            const okZ = canMove(collision, this.get(srcX, srcZ + dz, y), bz);
+            const okZ = zZ !== undefined && canMove(collision, zZ[lx | ((tzCoord & 7) << 3)], bz);
+
             if (okX && okZ) {
+                const tdIdx = ((tx >> 3) & 0x7ff) | (((tzCoord >> 3) & 0x7ff) << 11) | yBits;
+                let zD: Uint32Array | undefined;
+                if (tdIdx === txIdx) {
+                    zD = zX;
+                } else if (tdIdx === tzIdx) {
+                    zD = zZ;
+                } else {
+                    const dp = this.pages[tdIdx >>> 12];
+                    zD = dp ? dp[tdIdx & 0xfff] : undefined;
+                }
                 const bd =
                     (dx < 0
                         ? dz < 0
@@ -631,24 +755,54 @@ export default class CollisionEngine {
                         : dz < 0
                             ? CollisionFlag.BLOCK_SOUTH_EAST
                             : CollisionFlag.BLOCK_NORTH_EAST) | extraFlag;
-                if (canMove(collision, this.get(srcX + dx, srcZ + dz, y), bd)) {
+                if (zD !== undefined && canMove(collision, zD[(tx & 7) | ((tzCoord & 7) << 3)], bd)) {
                     stepX = dx;
                     stepZ = dz;
+                    dstIdx = tdIdx;
+                    dstZone = zD;
                 } else {
                     stepX = dx;
+                    dstIdx = txIdx;
+                    dstZone = zX;
                 }
             } else if (okX) {
                 stepX = dx;
+                dstIdx = txIdx;
+                dstZone = zX;
             } else if (okZ) {
                 stepZ = dz;
+                dstIdx = tzIdx;
+                dstZone = zZ;
             }
         }
 
         if (occMask !== 0) {
+            const srcTile = lx | (lz << 3);
             if (stepX !== 0 || stepZ !== 0) {
-                this.moveSquare(srcX, srcZ, y, srcX + stepX, srcZ + stepZ, y, 1, occMask);
+                const dstTile = ((srcX + stepX) & 7) | (((srcZ + stepZ) & 7) << 3);
+                if (dstIdx === srcIdx) {
+                    if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                    dstZone![srcTile] = (dstZone![srcTile] & ~occMask) >>> 0;
+                    dstZone![dstTile] = (dstZone![dstTile] | occMask) >>> 0;
+                } else {
+                    if (srcZone !== undefined) {
+                        if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                        srcZone[srcTile] = (srcZone[srcTile] & ~occMask) >>> 0;
+                    } else {
+                        const alloc = this.allocateIfAbsentByIndex(srcIdx);
+                        alloc[srcTile] = (alloc[srcTile] & ~occMask) >>> 0;
+                    }
+                    if (this.dirtyPages !== null) this.markDirty(dstIdx);
+                    dstZone![dstTile] = (dstZone![dstTile] | occMask) >>> 0;
+                }
+            } else if (srcZone !== undefined) {
+                if ((srcZone[srcTile] & occMask) !== occMask) {
+                    if (this.dirtyPages !== null) this.markDirty(srcIdx);
+                    srcZone[srcTile] = (srcZone[srcTile] | occMask) >>> 0;
+                }
             } else {
-                this.ensureSquare(srcX, srcZ, y, 1, occMask);
+                const alloc = this.allocateIfAbsentByIndex(srcIdx);
+                alloc[srcTile] = (alloc[srcTile] | occMask) >>> 0;
             }
         }
         return (stepX + 1) | ((stepZ + 1) << 2);

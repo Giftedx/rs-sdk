@@ -6,7 +6,7 @@ import VarPlayerType from '#/cache/config/VarPlayerType.js';
 import { CoordGrid } from '#/engine/CoordGrid.js';
 import CameraInfo from '#/engine/entity/CameraInfo.js';
 import { PlayerTimerType } from '#/engine/entity/EntityTimer.js';
-import type { HuntVis } from '#/engine/entity/hunt/HuntVis.js';
+import { HuntVis } from '#/engine/entity/hunt/HuntVis.js';
 import { Interaction } from '#/engine/entity/Interaction.js';
 import Player from '#/engine/entity/Player.js';
 import { PlayerQueueType, ScriptArgument } from '#/engine/entity/PlayerQueueRequest.js';
@@ -58,6 +58,16 @@ import TutFlash from '#/network/game/server/model/TutFlash.js';
 import ColorConversion from '#/util/ColorConversion.js';
 import Environment from '#/util/Environment.js';
 import JavaRandom from '#/util/JavaRandom.js';
+
+const DONE_PLAYER: IteratorResult<Player> = { value: undefined as never, done: true };
+const EMPTY_PLAYER_ITERATOR: IterableIterator<Player> = {
+    next() {
+        return DONE_PLAYER;
+    },
+    [Symbol.iterator]() {
+        return this;
+    }
+};
 
 const PlayerOps: CommandHandlers = {
     [ScriptOpcode.FINDUID]: state => {
@@ -1296,13 +1306,30 @@ const PlayerOps: CommandHandlers = {
     },
 
     [ScriptOpcode.HUNTALL]: state => {
-        const [coord, distance, checkVis] = state.popInts(3);
+        const checkVis = state.popInt();
+        const distance = state.popInt();
+        const coord = state.popInt();
 
-        const position: CoordGrid = check(coord, CoordValid);
-        check(distance, NumberNotNull);
-        const huntvis: HuntVis = check(checkVis, HuntVisValid);
+        if (coord < 0 || coord > 2147483647) {
+            check(coord, CoordValid);
+        }
+        if (distance === -1) {
+            check(distance, NumberNotNull);
+        }
+        if (checkVis < HuntVis.OFF || checkVis > HuntVis.LINEOFWALK) {
+            check(checkVis, HuntVisValid);
+        }
 
-        state.playerIterator = new PlayerHuntAllCommandIterator(World.currentTick, position.level, position.x, position.z, distance, huntvis);
+        const level = (coord >> 28) & 0x3;
+        const x = (coord >> 14) & 0x3fff;
+        const z = coord & 0x3fff;
+
+        if (!World.hasPlayerNear(level, x, z, distance)) {
+            state.playerIterator = EMPTY_PLAYER_ITERATOR;
+            return;
+        }
+
+        state.playerIterator = new PlayerHuntAllCommandIterator(World.currentTick, level, x, z, distance, checkVis as HuntVis);
     },
 
     [ScriptOpcode.HUNTNEXT]: state => {

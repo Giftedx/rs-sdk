@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { join } from 'node:path';
 import CollisionEngine from '../src/engine/routefinder/CollisionEngine';
 import { canTravel } from '../src/engine/routefinder/StepValidator';
 import { CollisionFlag, CollisionType } from '../src/engine/routefinder/flags';
@@ -531,5 +532,93 @@ test('rsbuf.evictNpcZone prevents ghost visibility at old zone and re-syncs byte
         rsbuf.cleanup();
     }
 });
+
+test('step1x1NormalAndOcc and step1x1StrategyAndOcc border paths match reference with unallocated source or neighbor zones', () => {
+    const dirs: [number, number][] = [
+        [-1, -1], [-1, 0], [-1, 1],
+        [0, -1],           [0, 1],
+        [1, -1],  [1, 0],  [1, 1],
+    ];
+    // Corner tiles where dx/dz cross 1 or 2 zone boundaries
+    const origins: [number, number][] = [
+        [3216, 3216], // SW corner (lx=0, lz=0)
+        [3223, 3223], // NE corner (lx=7, lz=7)
+        [3216, 3223], // NW corner (lx=0, lz=7)
+        [3223, 3216], // SE corner (lx=7, lz=0)
+    ];
+    const extraFlag = CollisionFlag.BLOCK_NPC_AND_PLAYERS | CollisionFlag.NPC_OCC | CollisionFlag.PLAYER_OCC;
+    const occMask = CollisionFlag.NPC_OCC;
+    const strategies: CollisionType[] = [
+        CollisionType.NORMAL,
+        CollisionType.BLOCKED,
+        CollisionType.INDOORS,
+        CollisionType.OUTDOORS,
+        CollisionType.LINE_OF_SIGHT,
+    ];
+
+    for (const collision of strategies) {
+        for (const [sx, sz] of origins) {
+            for (const [dx, dz] of dirs) {
+                // Bitmask of which zones to pre-allocate: bit 0 = src, bit 1 = x-neighbor, bit 2 = z-neighbor, bit 3 = diag-neighbor
+                for (let allocMask = 0; allocMask < 16; allocMask += 3) {
+                    const fRef = new CollisionEngine();
+                    const fOpt = new CollisionEngine();
+                    const bg = collision === CollisionType.BLOCKED ? CollisionFlag.FLOOR : collision === CollisionType.INDOORS ? CollisionFlag.ROOF : CollisionFlag.OPEN;
+                    const maybeAlloc = (bit: number, x: number, z: number) => {
+                        if ((allocMask & (1 << bit)) === 0) return;
+                        fRef.allocateIfAbsent(x, z, 0);
+                        fOpt.allocateIfAbsent(x, z, 0);
+                        if (bg !== CollisionFlag.OPEN) {
+                            fRef.add(x, z, 0, bg);
+                            fOpt.add(x, z, 0, bg);
+                        }
+                    };
+                    maybeAlloc(0, sx, sz);
+                    maybeAlloc(1, sx + dx, sz);
+                    maybeAlloc(2, sx, sz + dz);
+                    maybeAlloc(3, sx + dx, sz + dz);
+
+                    fRef.freezeBaseline();
+                    fOpt.freezeBaseline();
+
+                    const rRef =
+                        collision === CollisionType.NORMAL
+                            ? refStep1x1NormalAndOcc(fRef, 0, sx, sz, dx, dz, extraFlag, occMask)
+                            : refStep1x1StrategyAndOcc(fRef, 0, sx, sz, dx, dz, extraFlag, occMask, collision);
+                    const rOpt =
+                        collision === CollisionType.NORMAL
+                            ? fOpt.step1x1NormalAndOcc(0, sx, sz, dx, dz, extraFlag, occMask)
+                            : fOpt.step1x1StrategyAndOcc(0, sx, sz, dx, dz, extraFlag, occMask, collision);
+                    expect(rOpt).toBe(rRef);
+                    for (let ox = -1; ox <= 1; ox++) {
+                        for (let oz = -1; oz <= 1; oz++) {
+                            expect(fOpt.get(sx + ox, sz + oz, 0)).toBe(fRef.get(sx + ox, sz + oz, 0));
+                        }
+                    }
+                    expect(fOpt.restoreBaseline()).toBe(true);
+                    expect(fRef.restoreBaseline()).toBe(true);
+                    for (let ox = -1; ox <= 1; ox++) {
+                        for (let oz = -1; oz <= 1; oz++) {
+                            expect(fOpt.get(sx + ox, sz + oz, 0)).toBe(fRef.get(sx + ox, sz + oz, 0));
+                        }
+                    }
+                }
+            }
+        }
+    }
+});
+
+test('ScriptRunner inlined opcodes, ScriptState pooling, and World.hasPlayerNear/HUNTALL pass in engine fixture', () => {
+    const result = Bun.spawnSync([process.execPath, 'test', join(import.meta.dir, 'fixtures/engine-script-perf.ts')], {
+        cwd: join(import.meta.dir, '..'),
+        stdout: 'pipe',
+        stderr: 'pipe'
+    });
+    if (result.exitCode !== 0) {
+        throw new Error(result.stdout.toString() + result.stderr.toString());
+    }
+    expect(result.exitCode).toBe(0);
+}, 15000);
+
 
 
