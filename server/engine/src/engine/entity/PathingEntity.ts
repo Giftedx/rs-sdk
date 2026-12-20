@@ -244,7 +244,9 @@ export default abstract class PathingEntity extends Entity {
 
         let stepX = 0;
         let stepZ = 0;
-        if (this.moveStrategy === MoveStrategy.FLY) {
+        // The skullball rolls through solid goals. Other NPCs still use tile collision.
+        if (this.moveStrategy === MoveStrategy.FLY ||
+            (this instanceof Npc && this.blockWalk === BlockWalk.NONE && NpcType.get(this.type).moverestrict === MoveRestrict.PASSTHRU)) {
             stepX = dx;
             stepZ = dz;
         } else if (dx !== 0 || dz !== 0) {

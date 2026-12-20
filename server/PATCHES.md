@@ -41,7 +41,8 @@ next sync.
       `migrateFromLegacyEnv(loadWorldConfig(), process.env)` overlay so fly.io `[env]` vars win
       over `world.json`. Also `NODE_WS_ONDEMAND` **defaults true** (274 client streams assets
       over the game WS; false ⇒ stalls at ~60% "Connecting to update server").
-- [ ] **`WorldConfig.ts`** — default `web.port = 8888` on all platforms; `xpRate = 25`.
+- [ ] **`WorldConfig.ts`** — default `web.port = 8888` on all platforms; `xpRate = 25`, `slayerXpRate = 10`
+      (Slayer only, applied in `Player.addXp`; env `NODE_SLAYER_XPRATE`).
 - [ ] **400-char chat** — `WorldConfig.ts` default `node.maxMessageLength = 400` (classic 80).
       Paired pieces, all required: `wordenc/WordPack.ts` caps follow
       `Environment.node.maxMessageLength` (not hardcoded 80) AND clamps packed output to
@@ -257,12 +258,12 @@ Reserved (fixed since 289; upstream `377-wip` tops out at interface 18785 / varp
       `sdk/test/ge-actions.test.ts`. Engine code resolves GE components by name (`Component.getId`).
 
 Tail-appended (renumber at each revision bump):
-- [ ] `loc.pack` `grand_exchange_booth` **5116** (274: 4671). Not reserved high: the engine allocates a
+- [ ] `loc.pack` `grand_exchange_booth` **5248** (274: 4671). Not reserved high: the engine allocates a
       `LocType` per id, so 30000 would mean ~25k empty objects in prod heap.
-- [ ] `npc.pack` `grand_exchange_teller` **1596** (274: 1359). Can't go high: 289's NPC_INFO sends the
+- [ ] `npc.pack` `grand_exchange_teller` **1679** (274: 1359). Can't go high: 289's NPC_INFO sends the
       type in 11 bits (max 2047); 377 widens to 13 bits but has 3851 npcs, so it collides then anyway.
-- [ ] `maps/m49_53.jm2` references both **numerically** (`0 44 51: 5116 10 1`, NPC section
-      `0 45 53: 1596`) — update with the packs. Neither id is persisted anywhere.
+- [ ] `maps/m49_53.jm2` references both **numerically** (`0 44 51: 5248 10 1`, NPC section
+      `0 45 53: 1679`) — update with the packs. Neither id is persisted anywhere.
 
 Upgrade hazards:
 - [ ] **Asset debugnames get renamed upstream** (289 renamed ~3.5k models, plus idk/seq/npc/interface
@@ -437,6 +438,15 @@ Upgrade hazards:
       Verify: `bun test server/engine/test/alch-value.test.ts` (requires built engine content).
 - [x] **README art** — moved out of the vendored tree to `docs/media/` (promo.gif, discord.svg,
       hiscores.svg, task_length.svg); nothing in `content/title/` is locally modified anymore.
+- [ ] **Npcs and locs that change with a varp or varbit** (branch `slayer-2005`, for Creature of Fenkenstrain). Config keys
+      `multivar=` + `multinpc=` / `multiloc=`; npc code 106, loc code 77 with varbit then varp. Engine: `NpcType`, `LocType`,
+      `OpNpcHandler`, `OpLocHandler`, `tools/pack/config/{Npc,Loc}Config.ts`. Webclient: `config/MultiVar.ts`, `NpcType.getVisible()`
+      and its callers in `Client.ts`, `ClientNpc`, `IfType`, `StateCollector`. Triggers are on the parent type. Clients from before
+      this cannot read the new npc and loc data. Drop it if upstream gains the same.
+      Verify: finish Creature of Fenkenstrain; Fenkenstrain leaves the hall when the quest ends.
+- [ ] **Npcs that walk through walls** (branch `slayer-2005`, for Werewolf Skullball). `PathingEntity.takeStep` skips collision for an npc
+      that is `moverestrict=passthru` and `blockwalk=none`; only `waa_skullball` is.
+      Verify: play a game of Skullball; the ball passes all ten goals.
 - [ ] Smithing arrowheads + telegrab + nails fixes live in content history; they're additive
       and survive rebases, but re-run a smoke test if smithing/magic behaves oddly.
 
