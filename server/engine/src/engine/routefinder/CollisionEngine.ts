@@ -569,99 +569,17 @@ export default class CollisionEngine {
             }
             return;
         }
-        // Size >= 3 1-tile cardinal step on same level: clear only vacated edge and set only entered edge (2*size writes instead of 2*size*size).
-        if (oldY === newY) {
-            const stepX = newX - oldX;
-            const stepZ = newZ - oldZ;
-            const invMask = ~mask;
-            const hasDirty = this.dirtyBits !== null;
-            const yBits = (oldY & 0x3) << 22;
-            if ((stepX === 1 || stepX === -1) && stepZ === 0) {
-                const remX = stepX === 1 ? oldX : oldX + size - 1;
-                const addX = stepX === 1 ? newX + size - 1 : newX;
-                const remZx = (remX >> 3) & 0x7ff;
-                const remLx = remX & 7;
-                const addZx = (addX >> 3) & 0x7ff;
-                const addLx = addX & 7;
-                let lastIdx = -1;
-                let lastZone: Uint32Array | undefined = undefined;
-                for (let dz = 0; dz < size; dz++) {
-                    const tz = oldZ + dz;
-                    const idx = remZx | (((tz >> 3) & 0x7ff) << 11) | yBits;
-                    if (idx !== lastIdx) {
-                        const page = this.pages[idx >>> 12];
-                        lastZone = page ? page[idx & 0xfff] : undefined;
-                        if (lastZone === undefined) lastZone = this.allocateIfAbsentByIndex(idx);
-                        else {
-                            if (hasDirty) this.markDirty(idx);
-                            this.bumpEpoch(idx);
-                        }
-                        lastIdx = idx;
-                    }
-                    const t = remLx | ((tz & 7) << 3);
-                    lastZone![t] = (lastZone![t] & invMask) >>> 0;
-                }
-                for (let dz = 0; dz < size; dz++) {
-                    const tz = newZ + dz;
-                    const idx = addZx | (((tz >> 3) & 0x7ff) << 11) | yBits;
-                    if (idx !== lastIdx) {
-                        const page = this.pages[idx >>> 12];
-                        lastZone = page ? page[idx & 0xfff] : undefined;
-                        if (lastZone === undefined) lastZone = this.allocateIfAbsentByIndex(idx);
-                        else {
-                            if (hasDirty) this.markDirty(idx);
-                            this.bumpEpoch(idx);
-                        }
-                        lastIdx = idx;
-                    }
-                    const t = addLx | ((tz & 7) << 3);
-                    lastZone![t] = (lastZone![t] | mask) >>> 0;
-                }
-                return;
+        // Clear only the trailing edge. A player leaving the overlap can clear NPC_OCC,
+        // so check the entire destination and restore any missing bits.
+        if (oldY === newY && Math.abs(newX - oldX) + Math.abs(newZ - oldZ) === 1) {
+            const edgeX = newX < oldX ? oldX + size - 1 : oldX;
+            const edgeZ = newZ < oldZ ? oldZ + size - 1 : oldZ;
+            for (let i = 0; i < size; i++) {
+                if (newX === oldX) this.remove(oldX + i, edgeZ, oldY, mask);
+                else this.remove(edgeX, oldZ + i, oldY, mask);
             }
-            if ((stepZ === 1 || stepZ === -1) && stepX === 0) {
-                const remZ = stepZ === 1 ? oldZ : oldZ + size - 1;
-                const addZ = stepZ === 1 ? newZ + size - 1 : newZ;
-                const remZzBits = (((remZ >> 3) & 0x7ff) << 11) | yBits;
-                const remLz = (remZ & 7) << 3;
-                const addZzBits = (((addZ >> 3) & 0x7ff) << 11) | yBits;
-                const addLz = (addZ & 7) << 3;
-                let lastIdx = -1;
-                let lastZone: Uint32Array | undefined = undefined;
-                for (let dx = 0; dx < size; dx++) {
-                    const tx = oldX + dx;
-                    const idx = ((tx >> 3) & 0x7ff) | remZzBits;
-                    if (idx !== lastIdx) {
-                        const page = this.pages[idx >>> 12];
-                        lastZone = page ? page[idx & 0xfff] : undefined;
-                        if (lastZone === undefined) lastZone = this.allocateIfAbsentByIndex(idx);
-                        else {
-                            if (hasDirty) this.markDirty(idx);
-                            this.bumpEpoch(idx);
-                        }
-                        lastIdx = idx;
-                    }
-                    const t = (tx & 7) | remLz;
-                    lastZone![t] = (lastZone![t] & invMask) >>> 0;
-                }
-                for (let dx = 0; dx < size; dx++) {
-                    const tx = newX + dx;
-                    const idx = ((tx >> 3) & 0x7ff) | addZzBits;
-                    if (idx !== lastIdx) {
-                        const page = this.pages[idx >>> 12];
-                        lastZone = page ? page[idx & 0xfff] : undefined;
-                        if (lastZone === undefined) lastZone = this.allocateIfAbsentByIndex(idx);
-                        else {
-                            if (hasDirty) this.markDirty(idx);
-                            this.bumpEpoch(idx);
-                        }
-                        lastIdx = idx;
-                    }
-                    const t = (tx & 7) | addLz;
-                    lastZone![t] = (lastZone![t] | mask) >>> 0;
-                }
-                return;
-            }
+            this.ensureSquare(newX, newZ, newY, size, mask);
+            return;
         }
         this.changeSquare(oldX, oldZ, oldY, size, mask, false);
         this.changeSquare(newX, newZ, newY, size, mask, true);
