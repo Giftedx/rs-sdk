@@ -32,13 +32,23 @@ export default class WordEnc {
     private static wordEncTlds = new WordEncTlds(this.wordEncBadWords, this.wordEncDomains);
 
     private static whitelist = ['cook', "cook's", 'cooks', 'seeks', 'sheet'];
+    private static pendingLoad: boolean = false;
 
     static load(_dir: string): void {
+        this.pendingLoad = true;
+    }
+
+    private static ensureLoaded(): void {
+        if (!this.pendingLoad) {
+            return;
+        }
+        this.pendingLoad = false;
         const wordenc = Jagfile.load('data/raw/wordenc');
         this.readAll(wordenc);
     }
 
     static readAll(wordenc: Jagfile): void {
+        this.pendingLoad = false;
         const fragmentsenc = wordenc.read('fragmentsenc.txt');
         if (!fragmentsenc) {
             return;
@@ -72,6 +82,7 @@ export default class WordEnc {
         const lowercase = trimmed.toLowerCase();
         const filtered = [...lowercase];
         if (Environment.NODE_PROFANITY_FILTER) {
+            this.ensureLoaded();
             this.wordEncTlds.filter(filtered);
             this.wordEncBadWords.filter(filtered);
             this.wordEncDomains.filter(filtered);

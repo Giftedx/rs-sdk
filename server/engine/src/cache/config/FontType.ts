@@ -2,8 +2,19 @@ import Jagfile from '#/io/Jagfile.js';
 
 export default class FontType {
     static instances: FontType[] = [];
+    private static pendingDir: string | null = null;
 
     static load(dir: string) {
+        this.instances = [];
+        this.pendingDir = dir;
+    }
+
+    private static ensureLoaded(): void {
+        const dir = this.pendingDir;
+        if (dir === null) {
+            return;
+        }
+        this.pendingDir = null;
         const title = Jagfile.load(`${dir}/client/title`);
 
         FontType.instances[0] = new FontType(title, 'p11_full', false);
@@ -13,10 +24,12 @@ export default class FontType {
     }
 
     static get(id: number) {
+        FontType.ensureLoaded();
         return FontType.instances[id];
     }
 
     static get count() {
+        FontType.ensureLoaded();
         return this.instances.length;
     }
 

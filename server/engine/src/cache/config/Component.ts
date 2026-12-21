@@ -74,8 +74,8 @@ export default class Component {
 
             const comparatorCount = dat.g1();
             if (comparatorCount > 0) {
-                com.scriptComparator = new Uint8Array(comparatorCount).fill(0);
-                com.scriptOperand = new Uint16Array(comparatorCount).fill(0);
+                com.scriptComparator = new Uint8Array(comparatorCount);
+                com.scriptOperand = new Uint16Array(comparatorCount);
 
                 for (let i = 0; i < comparatorCount; i++) {
                     com.scriptComparator[i] = dat.g1();
@@ -90,7 +90,7 @@ export default class Component {
                 for (let i = 0; i < scriptCount; i++) {
                     const opcodeCount = dat.g2();
 
-                    com.scripts[i] = new Uint16Array(opcodeCount).fill(0);
+                    com.scripts[i] = new Uint16Array(opcodeCount);
                     for (let j = 0; j < opcodeCount; j++) {
                         com.scripts[i][j] = dat.g2();
                     }
@@ -103,9 +103,9 @@ export default class Component {
                     com.hide = dat.gbool();
 
                     const childCount = dat.g2();
-                    com.childId = new Uint16Array(childCount).fill(0);
-                    com.childX = new Uint16Array(childCount).fill(0);
-                    com.childY = new Uint16Array(childCount).fill(0);
+                    com.childId = new Uint16Array(childCount);
+                    com.childX = new Uint16Array(childCount);
+                    com.childY = new Uint16Array(childCount);
 
                     for (let i = 0; i < childCount; i++) {
                         com.childId[i] = dat.g2();
@@ -127,8 +127,8 @@ export default class Component {
                     com.marginX = dat.g1();
                     com.marginY = dat.g1();
 
-                    com.inventorySlotOffsetX = new Uint16Array(20).fill(0);
-                    com.inventorySlotOffsetY = new Uint16Array(20).fill(0);
+                    com.inventorySlotOffsetX = new Uint16Array(20);
+                    com.inventorySlotOffsetY = new Uint16Array(20);
                     com.inventorySlotGraphic = new Array(20).fill(null);
 
                     for (let i = 0; i < 20; i++) {

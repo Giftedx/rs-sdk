@@ -16,10 +16,19 @@ import Player from '../../src/engine/entity/Player';
 import { collisionFlags } from '../../src/engine/GameMap';
 import { CollisionFlag } from '../../src/engine/routefinder/index';
 import NpcType from '../../src/cache/config/NpcType';
+import FontType from '../../src/cache/config/FontType';
+import WordEnc from '../../src/cache/wordenc/WordEnc';
 import SeqType from '../../src/cache/config/SeqType';
 import AnimFrame from '../../src/cache/graphics/AnimFrame';
 import Midi from '../../src/cache/midi/Midi';
 import Packet from '../../src/io/Packet';
+import CollisionEngine from '../../src/engine/routefinder/CollisionEngine';
+import { LocAngle, LocShape } from '../../src/engine/routefinder/flags';
+import Zone from '../../src/engine/zone/Zone';
+import ZoneMap from '../../src/engine/zone/ZoneMap';
+import Loc from '../../src/engine/entity/Loc';
+import Obj from '../../src/engine/entity/Obj';
+import Environment from '../../src/util/Environment';
 import { toBase37 } from '../../src/util/JString';
 import { simRandState } from '../../src/simseed';
 
@@ -991,4 +1000,180 @@ test('Wave 13 cold-startup lazy loaders (Midi, AnimFrame/SeqType, ScriptProvider
     }
     expect(ScriptProvider.get(-1)).toBeUndefined();
     expect(ScriptProvider.get(9999999)).toBeUndefined();
+});
+
+test('Wave 14 cold startup (lazy FontType/WordEnc, CoW freezeBaseline, addLocStatic, lazy Zone, direct Packet) preserves bit-exact parity', () => {
+    // 1. FontType lazy load parity.
+    FontType.load('data/pack');
+    expect(FontType.instances.length).toBe(0);
+    expect(FontType.count).toBe(4);
+    for (let i = 0; i < 4; i++) {
+        const ft = FontType.get(i);
+        expect(ft.height).toBeGreaterThan(0);
+        expect(ft.stringWidth('Hello World @red@Test')).toBeGreaterThan(0);
+    }
+
+    // 2. WordEnc lazy load parity with profanity filter toggled on.
+    WordEnc.load('data/pack');
+    const prevProf = Environment.NODE_PROFANITY_FILTER;
+    try {
+        Environment.NODE_PROFANITY_FILTER = true;
+        expect(WordEnc.filter('Hello cook world')).toBe('Hello cook world');
+    } finally {
+        Environment.NODE_PROFANITY_FILTER = prevProf;
+    }
+
+    // 3. CollisionEngine true CoW freezeBaseline/restoreBaseline across mutated, newly allocated, and deallocated zones + repeated resets.
+    const ce = new CollisionEngine();
+    const mz: Uint32Array[] = new Array(256);
+    ce.allocateMapsquarePlane(3200, 3200, 0, mz, 0);
+    ce.add(3205, 3205, 0, CollisionFlag.FLOOR);
+    ce.add(3210, 3210, 0, CollisionFlag.ROOF);
+    const baseCount = ce.zoneCount();
+    ce.freezeBaseline();
+    for (let round = 0; round < 2; round++) {
+        ce.add(3205, 3205, 0, CollisionFlag.LOC);
+        ce.deallocateIfPresent(3210, 3210, 0);
+        ce.add(3500, 3500, 0, CollisionFlag.NPC_OCC); // dynamically allocated outside baseline
+        expect(ce.get(3205, 3205, 0)).toBe((CollisionFlag.FLOOR | CollisionFlag.LOC) >>> 0);
+        expect(ce.isZoneAllocated(3210, 3210, 0)).toBe(false);
+        expect(ce.isZoneAllocated(3500, 3500, 0)).toBe(true);
+        expect(ce.restoreBaseline()).toBe(true);
+        expect(ce.zoneCount()).toBe(baseCount);
+        expect(ce.get(3205, 3205, 0)).toBe(CollisionFlag.FLOOR);
+        expect(ce.isZoneAllocated(3210, 3210, 0)).toBe(true);
+        expect(ce.get(3210, 3210, 0)).toBe(CollisionFlag.ROOF);
+        expect(ce.isZoneAllocated(3500, 3500, 0)).toBe(false);
+    }
+
+    // 4. addLocStatic matches reference changeWall/changeLoc/changeFloor bit-for-bit across all 23 shapes, 4 angles, blockrange, interior & border tiles.
+    const ref = new CollisionEngine();
+    const fast = new CollisionEngine();
+    const fastZones: Uint32Array[] = new Array(256);
+    const msX = 3200;
+    const msZ = 3200;
+    for (let y = 0; y < 4; y++) {
+        fast.allocateMapsquarePlane(msX, msZ, y, fastZones, y << 6);
+        for (let zx = 0; zx < 8; zx++) {
+            for (let zz = 0; zz < 8; zz++) {
+                ref.allocateIfAbsent(msX + (zx << 3), msZ + (zz << 3), y);
+            }
+        }
+    }
+    const sampleCoords: Array<[number, number]> = [
+        [0, 0], [0, 63], [63, 0], [63, 63], [15, 16], [31, 31]
+    ];
+    const angles = [LocAngle.WEST, LocAngle.NORTH, LocAngle.EAST, LocAngle.SOUTH];
+    for (let shape = 0; shape <= 22; shape++) {
+        for (const angle of angles) {
+            for (const blockrange of [false, true]) {
+                const [lx, lz] = sampleCoords[(shape + angle) % sampleCoords.length];
+                const ax = msX + lx;
+                const az = msZ + lz;
+                const width = shape >= 9 && shape <= 21 ? 2 : 1;
+                const length = shape >= 9 && shape <= 21 ? 3 : 1;
+                const active = 1;
+                fast.addLocStatic(fastZones, msX, msZ, lx, lz, 0, shape, angle, blockrange, length, width, active);
+                if (shape <= 3) {
+                    ref.changeWall(ax, az, 0, angle, shape, blockrange, true);
+                } else if (shape >= 9 && shape <= 21) {
+                    if (angle === LocAngle.NORTH || angle === LocAngle.SOUTH) {
+                        ref.changeLoc(ax, az, 0, length, width, blockrange, true);
+                    } else {
+                        ref.changeLoc(ax, az, 0, width, length, blockrange, true);
+                    }
+                } else if (shape === LocShape.GROUND_DECOR && active === 1) {
+                    ref.changeFloor(ax, az, 0, true);
+                }
+            }
+        }
+    }
+    for (let x = msX - 1; x <= msX + 66; x++) {
+        for (let z = msZ - 1; z <= msZ + 66; z++) {
+            expect(fast.get(x, z, 0)).toBe(ref.get(x, z, 0));
+        }
+    }
+
+    // 5. Direct-byte Packet encode/decode exact parity across signed/unsigned/smart/varint/bit/size ops.
+    const pkt = new Packet(new Uint8Array(128));
+    pkt.p1(0xfe);
+    pkt.p1(0x81);
+    pkt.p2(0xabcd);
+    pkt.p2(0xfff0);
+    pkt.ip2(0x1234);
+    pkt.p3(0x123456);
+    pkt.p4(0xdeadbeef);
+    pkt.p4(-123456789);
+    pkt.ip4(0x01020304);
+    pkt.p8(0x0102030405060708n);
+    pkt.pbool(true);
+    pkt.pbool(false);
+    pkt.psmart(42);
+    pkt.psmart(20000);
+    pkt.psmarts(-12);
+    pkt.psmarts(12000);
+    pkt.pVarInt(300);
+    pkt.pVarInt(0x1234567);
+    pkt.pjstr('Wave14');
+    pkt.bitStart();
+    pkt.pBit(5, 21);
+    pkt.pBit(11, 1337);
+    pkt.bitEnd();
+    const s4Start = pkt.pos;
+    pkt.p4(0);
+    pkt.p2(0x55aa);
+    pkt.psize4(2);
+    expect(pkt.pos).toBe(s4Start + 6);
+
+    pkt.pos = 0;
+    expect(pkt.g1()).toBe(0xfe);
+    expect(pkt.g1b()).toBe(-127);
+    expect(pkt.g2()).toBe(0xabcd);
+    expect(pkt.g2s()).toBe(-16);
+    expect(pkt.ig2()).toBe(0x1234);
+    expect(pkt.g3()).toBe(0x123456);
+    expect(pkt.g4()).toBe(0xdeadbeef);
+    expect(pkt.g4s()).toBe(-123456789);
+    expect(pkt.g1()).toBe(0x04);
+    expect(pkt.g1()).toBe(0x03);
+    expect(pkt.g1()).toBe(0x02);
+    expect(pkt.g1()).toBe(0x01);
+    expect(pkt.g8()).toBe(0x0102030405060708n);
+    expect(pkt.gbool()).toBe(true);
+    expect(pkt.gbool()).toBe(false);
+    expect(pkt.gsmarts()).toBe(42);
+    expect(pkt.gsmarts()).toBe(20000);
+    expect(pkt.gsmart()).toBe(-12);
+    expect(pkt.gsmart()).toBe(12000);
+    expect(pkt.gVarInt()).toBe(300);
+    expect(pkt.gVarInt()).toBe(0x1234567);
+    expect(pkt.gjstr()).toBe('Wave14');
+    pkt.bitStart();
+    expect(pkt.gBit(5)).toBe(21);
+    expect(pkt.gBit(11)).toBe(1337);
+    pkt.bitEnd();
+    expect(pkt.g4()).toBe(2);
+    expect(pkt.g2()).toBe(0x55aa);
+
+    // 6. Lazy Zone collections preserve coordinates, empty iterators, static loc/obj inserts, and reset.
+    const zIdx = ZoneMap.zoneIndex(3224, 3216, 2);
+    const z = new Zone(zIdx);
+    expect(z.x).toBe(3224 >> 3);
+    expect(z.z).toBe(3216 >> 3);
+    expect(z.level).toBe(2);
+    expect(z.queuedEvents.size).toBe(0);
+    expect([...z.getAllLocsUnsafe()]).toEqual([]);
+    expect([...z.getAllObjsUnsafe()]).toEqual([]);
+    expect([...z.getAllNpcsUnsafe()]).toEqual([]);
+    expect([...z.getAllPlayersUnsafe()]).toEqual([]);
+    const loc = new Loc(2, 3224, 3216, 1, 1, EntityLifeCycle.RESPAWN, 100, 10, 0);
+    const obj = new Obj(2, 3224, 3216, EntityLifeCycle.RESPAWN, 995, 1);
+    z.addStaticLoc(loc);
+    z.addStaticObj(obj);
+    expect(z.totalLocs).toBe(1);
+    expect(z.totalObjs).toBe(1);
+    expect([...z.getAllLocsUnsafe()]).toEqual([loc]);
+    expect([...z.getAllObjsUnsafe()]).toEqual([obj]);
+    z.reset();
+    expect(z.queuedEvents.size).toBe(0);
 });

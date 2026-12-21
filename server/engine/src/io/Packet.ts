@@ -64,7 +64,7 @@ export default class Packet extends DoublyLinkable {
     }
 
     // constructor
-    private readonly view: DataView;
+    private view: DataView | null = null;
     readonly data: Uint8Array;
 
     // runtime
@@ -84,16 +84,18 @@ export default class Packet extends DoublyLinkable {
         } else {
             this.data = src;
         }
+    }
 
-        this.view = new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength);
+    private getView(): DataView {
+        return this.view ?? (this.view = new DataView(this.data.buffer, this.data.byteOffset, this.data.byteLength));
     }
 
     get length(): number {
-        return this.view.byteLength;
+        return this.data.byteLength;
     }
 
     get available(): number {
-        return this.view.byteLength - this.pos;
+        return this.data.byteLength - this.pos;
     }
 
     static alloc(type: number): Packet {
@@ -203,66 +205,71 @@ export default class Packet extends DoublyLinkable {
     // ----
 
     g1(): number {
-        return this.view.getUint8(this.pos++);
+        return this.data[this.pos++];
     }
 
     g1b(): number {
-        return this.view.getInt8(this.pos++);
+        return (this.data[this.pos++] << 24) >> 24;
     }
 
     g2(): number {
-        const result: number = this.view.getUint16(this.pos);
-        this.pos += 2;
-        return result;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 2;
+        return (d[p] << 8) | d[p + 1];
     }
 
     g2s(): number {
-        const result: number = this.view.getInt16(this.pos);
-        this.pos += 2;
-        return result;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 2;
+        return (((d[p] << 8) | d[p + 1]) << 16) >> 16;
     }
 
     ig2(): number {
-        const result: number = this.view.getUint16(this.pos, true);
-        this.pos += 2;
-        return result;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 2;
+        return d[p] | (d[p + 1] << 8);
     }
 
     g3(): number {
-        this.pos += 3;
-        return (this.data[this.pos - 3] << 16) +
-            (this.data[this.pos - 2] << 8) +
-            this.data[this.pos - 1];
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 3;
+        return (d[p] << 16) | (d[p + 1] << 8) | d[p + 2];
     }
 
     g3s() {
-        this.pos += 3;
-        const v = (this.data[this.pos - 3] << 16) +
-            (this.data[this.pos - 2] << 8) +
-            this.data[this.pos - 1];
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 3;
+        const v = (d[p] << 16) | (d[p + 1] << 8) | d[p + 2];
         return v > 0xFFFFFF ? v - 0x1000000 : v;
     }
 
     g4(): number {
-        const result: number = this.view.getUint32(this.pos);
-        this.pos += 4;
-        return result;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 4;
+        return ((d[p] << 24) | (d[p + 1] << 16) | (d[p + 2] << 8) | d[p + 3]) >>> 0;
     }
 
     g4s(): number {
-        const result: number = this.view.getInt32(this.pos);
-        this.pos += 4;
-        return result;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 4;
+        return (d[p] << 24) | (d[p + 1] << 16) | (d[p + 2] << 8) | d[p + 3];
     }
 
     g8(): bigint {
-        const result: bigint = this.view.getBigInt64(this.pos);
+        const result: bigint = this.getView().getBigInt64(this.pos);
         this.pos += 8;
         return result;
     }
 
     gbool(): boolean {
-        return this.g1() === 1;
+        return this.data[this.pos++] === 1;
     }
 
     gjstr(terminator: number = 10): string {
@@ -292,11 +299,25 @@ export default class Packet extends DoublyLinkable {
     }
 
     gsmart(): number {
-        return this.view.getUint8(this.pos) < 0x80 ? this.g1() - 0x40 : this.g2() - 0xc000;
+        const d = this.data;
+        const p = this.pos;
+        if (d[p] < 0x80) {
+            this.pos = p + 1;
+            return d[p] - 0x40;
+        }
+        this.pos = p + 2;
+        return ((d[p] << 8) | d[p + 1]) - 0xc000;
     }
 
     gsmarts(): number {
-        return this.view.getUint8(this.pos) < 0x80 ? this.g1() : this.g2() - 0x8000;
+        const d = this.data;
+        const p = this.pos;
+        if (d[p] < 0x80) {
+            this.pos = p + 1;
+            return d[p];
+        }
+        this.pos = p + 2;
+        return ((d[p] << 8) | d[p + 1]) - 0x8000;
     }
 
     gdata(dest: Uint8Array, offset: number, length: number): void {
@@ -305,63 +326,85 @@ export default class Packet extends DoublyLinkable {
     }
 
     gVarInt(): number {
-        let byte = this.view.getUint8(this.pos++);
+        const d = this.data;
+        let byte = d[this.pos++];
         let result = 0;
 
         while ((byte & 0x80) !== 0) {
             result = (result | (byte & 0x7F)) << 7;
-            byte = this.view.getUint8(this.pos++);
+            byte = d[this.pos++];
         }
 
         return (result | byte) >>> 0;
     }
 
     p1(value: number): void {
-        this.view.setUint8(this.pos++, value);
+        this.data[this.pos++] = value;
     }
 
     p2(value: number): void {
-        this.view.setUint16(this.pos, value);
-        this.pos += 2;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 2;
+        d[p] = value >> 8;
+        d[p + 1] = value;
     }
 
     ip2(value: number): void {
-        this.view.setUint16(this.pos, value, true);
-        this.pos += 2;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 2;
+        d[p] = value;
+        d[p + 1] = value >> 8;
     }
 
     p3(value: number): void {
-        this.view.setUint8(this.pos++, value >> 16);
-        this.view.setUint16(this.pos, value);
-        this.pos += 2;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 3;
+        d[p] = value >> 16;
+        d[p + 1] = value >> 8;
+        d[p + 2] = value;
     }
 
     p4(value: number): void {
-        this.view.setInt32(this.pos, value);
-        this.pos += 4;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 4;
+        d[p] = value >> 24;
+        d[p + 1] = value >> 16;
+        d[p + 2] = value >> 8;
+        d[p + 3] = value;
     }
 
     ip4(value: number): void {
-        this.view.setInt32(this.pos, value, true);
-        this.pos += 4;
+        const d = this.data;
+        const p = this.pos;
+        this.pos = p + 4;
+        d[p] = value;
+        d[p + 1] = value >> 8;
+        d[p + 2] = value >> 16;
+        d[p + 3] = value >> 24;
     }
 
     p8(value: bigint): void {
-        this.view.setBigInt64(this.pos, value);
+        this.getView().setBigInt64(this.pos, value);
         this.pos += 8;
     }
 
     pbool(value: boolean): void {
-        this.p1(value ? 1 : 0);
+        this.data[this.pos++] = value ? 1 : 0;
     }
 
     pjstr(str: string): void {
-        const view: DataView = this.view;
+        const data: Uint8Array = this.data;
         const length: number = str.length;
+        let p = this.pos;
         for (let i: number = 0; i < length; i++) {
-            view.setUint8(this.pos++, str.charCodeAt(i));
+            data[p++] = str.charCodeAt(i);
         }
-        view.setUint8(this.pos++, 10);
+        data[p++] = 10;
+        this.pos = p;
     }
 
     pdata(src: Uint8Array, offset: number, length: number): void {
@@ -370,15 +413,23 @@ export default class Packet extends DoublyLinkable {
     }
 
     psize4(size: number): void {
-        this.view.setUint32(this.pos - size - 4, size);
+        const d = this.data;
+        const p = this.pos - size - 4;
+        d[p] = size >>> 24;
+        d[p + 1] = size >>> 16;
+        d[p + 2] = size >>> 8;
+        d[p + 3] = size;
     }
 
     psize2(size: number): void {
-        this.view.setUint16(this.pos - size - 2, size);
+        const d = this.data;
+        const p = this.pos - size - 2;
+        d[p] = size >>> 8;
+        d[p + 1] = size;
     }
 
     psize1(size: number): void {
-        this.view.setUint8(this.pos - size - 1, size);
+        this.data[this.pos - size - 1] = size;
     }
 
     psmarts(value: number): void {
@@ -402,23 +453,24 @@ export default class Packet extends DoublyLinkable {
     }
 
     pVarInt(value: number) {
+        const d = this.data;
         if ((value & 0xFFFFFF80) != 0) {
             if ((value & 0xFFFFC000) != 0) {
                 if ((value & 0xFFE00000) != 0) {
                     if ((value & 0xF0000000) != 0) {
-                        this.view.setUint8(this.pos++, (value >>> 28) | 0x80);
+                        d[this.pos++] = (value >>> 28) | 0x80;
                     }
 
-                    this.view.setUint8(this.pos++, (value >>> 21) | 0x80);
+                    d[this.pos++] = (value >>> 21) | 0x80;
                 }
 
-                this.view.setUint8(this.pos++, (value >>> 14) | 0x80);
+                d[this.pos++] = (value >>> 14) | 0x80;
             }
 
-            this.view.setUint8(this.pos++, (value >>> 7) | 0x80);
+            d[this.pos++] = (value >>> 7) | 0x80;
         }
 
-        this.view.setUint8(this.pos++, value & 0x7F);
+        d[this.pos++] = value & 0x7F;
     }
 
     bitStart(): void {
@@ -430,20 +482,21 @@ export default class Packet extends DoublyLinkable {
     }
 
     gBit(n: number): number {
+        const d = this.data;
         let bytePos: number = this.bitPos >>> 3;
         let remaining: number = 8 - (this.bitPos & 7);
         let value: number = 0;
         this.bitPos += n;
 
         for (; n > remaining; remaining = 8) {
-            value += (this.view.getUint8(bytePos++) & Packet.bitmask[remaining]) << (n - remaining);
+            value += (d[bytePos++] & Packet.bitmask[remaining]) << (n - remaining);
             n -= remaining;
         }
 
         if (n === remaining) {
-            value += this.view.getUint8(bytePos) & Packet.bitmask[remaining];
+            value += d[bytePos] & Packet.bitmask[remaining];
         } else {
-            value += (this.view.getUint8(bytePos) >>> (remaining - n)) & Packet.bitmask[n];
+            value += (d[bytePos] >>> (remaining - n)) & Packet.bitmask[n];
         }
 
         return value;
