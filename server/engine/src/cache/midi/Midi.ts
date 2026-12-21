@@ -264,34 +264,40 @@ export default class Midi {
         const count = OnDemand.cache.count(3);
         if (!count) {
             printWarning('No MIDI data in cache.');
+            this.lengths = [];
             return;
         }
 
-        // const start = Date.now();
-        this.lengths = new Array(count).fill(0);
-
-        for (let i = 0; i < count; i++) {
-            const data = OnDemand.cache.read(3, i, true);
-            if (!data) {
-                printWarning(`Missing midi id=${i}`);
-                continue;
-            }
-
-            const length = parseMidiLength(data);
-            if (!length) {
-                printWarning(`Failed to parse midi id=${i}`);
-                continue;
-            }
-
-            this.lengths[i] = length;
-        }
-
-        // const elapsed = Date.now() - start;
-        // printInfo(`Loaded ${count} midi lengths in ${elapsed}ms.`);
+        // Defer MIDI decompression/parsing until getLength/getTickLength is called for a track.
+        this.lengths = new Array(count).fill(-1);
     }
 
     static getLength(id: number): number {
-        return this.lengths[id] ?? 0;
+        if (id < 0 || id >= this.lengths.length) {
+            return 0;
+        }
+
+        const cached = this.lengths[id];
+        if (cached !== -1) {
+            return cached;
+        }
+
+        const data = OnDemand.cache.read(3, id, true);
+        if (!data) {
+            printWarning(`Missing midi id=${id}`);
+            this.lengths[id] = 0;
+            return 0;
+        }
+
+        const length = parseMidiLength(data);
+        if (!length) {
+            printWarning(`Failed to parse midi id=${id}`);
+            this.lengths[id] = 0;
+            return 0;
+        }
+
+        this.lengths[id] = length;
+        return length;
     }
 
     static getTickLength(id: number): number {

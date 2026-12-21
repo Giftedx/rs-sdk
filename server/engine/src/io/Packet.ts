@@ -70,6 +70,7 @@ export default class Packet extends DoublyLinkable {
     // runtime
     pos: number = 0;
     bitPos: number = 0;
+    private latin1Buf: Buffer | null = null;
 
     constructor(src: Uint8Array | null) {
         if (!src) {
@@ -164,7 +165,7 @@ export default class Packet extends DoublyLinkable {
     }
 
     static load(path: string, seekToEnd: boolean = false): Packet {
-        const packet = new Packet(new Uint8Array(fs.readFileSync(path)));
+        const packet = new Packet(fs.readFileSync(path));
         if (seekToEnd) {
             packet.pos = packet.data.length;
         }
@@ -265,14 +266,29 @@ export default class Packet extends DoublyLinkable {
     }
 
     gjstr(terminator: number = 10): string {
-        const view: DataView = this.view;
-        const length: number = view.byteLength;
-        let str: string = '';
-        let b: number;
-        while ((b = view.getUint8(this.pos++)) !== terminator && this.pos < length) {
-            str += String.fromCharCode(b);
+        const data: Uint8Array = this.data;
+        const start: number = this.pos;
+        const idx: number = data.indexOf(terminator, start);
+        if (idx !== -1) {
+            this.pos = idx + 1;
+            if (idx === start) {
+                return '';
+            }
+            const buf = this.latin1Buf ?? (this.latin1Buf = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+            return buf.toString('latin1', start, idx);
         }
-        return str;
+        const length: number = data.length;
+        if (start >= length) {
+            this.pos = start + 1;
+            return '';
+        }
+        this.pos = length;
+        const end: number = length - 1;
+        if (end <= start) {
+            return '';
+        }
+        const buf = this.latin1Buf ?? (this.latin1Buf = Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+        return buf.toString('latin1', start, end);
     }
 
     gsmart(): number {

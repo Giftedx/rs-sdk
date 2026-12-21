@@ -14,13 +14,13 @@ export default class ObjType extends ConfigType {
     static configNames: Map<string, number> = new Map();
     static configs: ObjType[] = [];
 
-    static load(dir: string) {
+    static load(dir: string, configJag?: Jagfile) {
         if (!fs.existsSync(`${dir}/server/obj.dat`)) {
             return;
         }
 
         const server = Packet.load(`${dir}/server/obj.dat`);
-        const jag = Jagfile.load(`${dir}/client/config`);
+        const jag = configJag ?? Jagfile.load(`${dir}/client/config`);
         this.parse(server, jag);
     }
 

@@ -9,18 +9,13 @@ export default class SeqType extends ConfigType {
     private static configNames = new Map<string, number>();
     private static configs: SeqType[] = [];
 
-    static load(dir: string) {
+    static load(dir: string, configJag?: Jagfile) {
         if (!fs.existsSync(`${dir}/server/seq.dat`)) {
             return;
         }
 
-        // adds some startup time but we need it for seqlength
-        if (!AnimFrame.instances.length) {
-            AnimFrame.load();
-        }
-
         const server = Packet.load(`${dir}/server/seq.dat`);
-        const jag = Jagfile.load(`${dir}/client/config`);
+        const jag = configJag ?? Jagfile.load(`${dir}/client/config`);
         this.parse(server, jag);
     }
 
@@ -85,8 +80,41 @@ export default class SeqType extends ConfigType {
     postanim_move: number = -1;
     duplicatebehaviour: number = 0;
 
-    // precalculated for seqlength
-    duration: number = 0;
+    // precalculated / lazily resolved for seqlength
+    private _duration: number = 0;
+    private _durationDirty: boolean = false;
+
+    get duration(): number {
+        if (this._durationDirty) {
+            this._durationDirty = false;
+            if (!AnimFrame.delays.length && !AnimFrame.instances.length) {
+                AnimFrame.loadDelays();
+            }
+            const frames = this.frames;
+            const delay = this.delay;
+            let total = 0;
+            if (frames && delay) {
+                for (let i = 0; i < this.frameCount; i++) {
+                    let d = delay[i];
+                    if (d === 0) {
+                        d = AnimFrame.delays[frames[i]] ?? AnimFrame.instances[frames[i]]?.delay ?? 0;
+                        if (d === 0) {
+                            d = 1;
+                        }
+                        delay[i] = d;
+                    }
+                    total += d;
+                }
+            }
+            this._duration = total;
+        }
+        return this._duration;
+    }
+
+    set duration(value: number) {
+        this._duration = value;
+        this._durationDirty = false;
+    }
 
     decode(code: number, dat: Packet) {
         if (code === 1) {
@@ -95,6 +123,8 @@ export default class SeqType extends ConfigType {
             this.iframes = new Int32Array(this.frameCount);
             this.delay = new Int32Array(this.frameCount);
 
+            let hasZero = false;
+            let total = 0;
             for (let i = 0; i < this.frameCount; i++) {
                 this.frames[i] = dat.g2();
 
@@ -103,16 +133,19 @@ export default class SeqType extends ConfigType {
                     this.iframes[i] = -1;
                 }
 
-                this.delay[i] = dat.g2();
-                if (this.delay[i] === 0) {
-                    this.delay[i] = AnimFrame.instances[this.frames[i]]?.delay ?? 0;
+                const d = dat.g2();
+                this.delay[i] = d;
+                if (d === 0) {
+                    hasZero = true;
+                } else {
+                    total += d;
                 }
-
-                if (this.delay[i] === 0) {
-                    this.delay[i] = 1;
-                }
-
-                this.duration += this.delay[i];
+            }
+            if (hasZero) {
+                this._durationDirty = true;
+                this._duration = 0;
+            } else {
+                this._duration = total;
             }
         } else if (code === 2) {
             this.loops = dat.g2();

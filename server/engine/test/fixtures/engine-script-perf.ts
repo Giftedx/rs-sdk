@@ -16,6 +16,10 @@ import Player from '../../src/engine/entity/Player';
 import { collisionFlags } from '../../src/engine/GameMap';
 import { CollisionFlag } from '../../src/engine/routefinder/index';
 import NpcType from '../../src/cache/config/NpcType';
+import SeqType from '../../src/cache/config/SeqType';
+import AnimFrame from '../../src/cache/graphics/AnimFrame';
+import Midi from '../../src/cache/midi/Midi';
+import Packet from '../../src/io/Packet';
 import { toBase37 } from '../../src/util/JString';
 import { simRandState } from '../../src/simseed';
 
@@ -929,4 +933,62 @@ test('ScriptRunner inlined opcodes (RANDOM/RANDOMINC/ABS/MAP_CLOCK/NPC_COORD/HUN
         collisionFlags.deallocateIfPresent(bx, bz, 0);
         collisionFlags.deallocateIfPresent(bx + 8, bz, 0);
     }
+});
+
+test('Wave 13 cold-startup lazy loaders (Midi, AnimFrame/SeqType, ScriptProvider) and Packet.gjstr preserve exact parity', () => {
+    // 1. Packet.gjstr exact terminator, empty string, latin1 high bytes (0x80..0xff), and unterminated EOF edge cases.
+    const raw = new Uint8Array([0x41, 0xe9, 0xff, 0x00, 0x00, 0x42, 0x43, 0x44]);
+    const p = new Packet(raw);
+    expect(p.gjstr(0)).toBe('A\u00e9\u00ff');
+    expect(p.pos).toBe(4);
+    expect(p.gjstr(0)).toBe('');
+    expect(p.pos).toBe(5);
+    // Unterminated tail: original loop consumes through byteLength and stops before appending the final byte.
+    expect(p.gjstr(0)).toBe('BC');
+    expect(p.pos).toBe(8);
+    // Non-zero custom terminator (default 10 = '\n').
+    const pNl = new Packet(new Uint8Array([0x68, 0x69, 10, 0x7a]));
+    expect(pNl.gjstr()).toBe('hi');
+    expect(pNl.pos).toBe(3);
+
+    // 2. Midi lazy load: lengths initialized to -1 (not eagerly parsed), resolved & cached on first getLength/getTickLength.
+    Midi.load();
+    expect(Midi.lengths.length).toBeGreaterThan(0);
+    expect(Midi.lengths[0]).toBe(-1);
+    const len0 = Midi.getLength(0);
+    expect(len0).toBeGreaterThan(0);
+    expect(Midi.lengths[0]).toBe(len0);
+    expect(Midi.getTickLength(0)).toBe(Math.ceil(len0 / 600) + 1);
+    expect(Midi.getLength(-1)).toBe(0);
+    expect(Midi.getLength(999999)).toBe(0);
+
+    // 3. AnimFrame.loadDelays() + SeqType lazy duration exact parity against full AnimFrame.load().
+    expect(SeqType.count).toBeGreaterThan(0);
+    const lazyDurations: number[] = [];
+    for (let i = 0; i < Math.min(SeqType.count, 500); i++) {
+        lazyDurations.push(SeqType.get(i).duration);
+    }
+    AnimFrame.load();
+    for (let i = 0; i < lazyDurations.length; i++) {
+        const seq = SeqType.get(i);
+        let expected = 0;
+        if (seq.frames && seq.delay) {
+            for (let f = 0; f < seq.frameCount; f++) {
+                let d = seq.delay[f];
+                if (d === 0) d = AnimFrame.instances[seq.frames[f]]?.delay ?? 0;
+                if (d === 0) d = 1;
+                expected += d;
+            }
+        }
+        expect(lazyDurations[i]).toBe(expected);
+    }
+
+    // 4. ScriptProvider lazy decode resolves get(id), getByName, getByTrigger, and caches decoded ScriptFile.
+    const loginScript = ScriptProvider.getByName('[login,_]');
+    if (loginScript) {
+        expect(ScriptProvider.get(loginScript.id)).toBe(loginScript);
+        expect(loginScript.opcodes.length).toBeGreaterThan(0);
+    }
+    expect(ScriptProvider.get(-1)).toBeUndefined();
+    expect(ScriptProvider.get(9999999)).toBeUndefined();
 });

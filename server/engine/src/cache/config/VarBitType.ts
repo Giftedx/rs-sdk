@@ -10,13 +10,13 @@ export default class VarBitType extends ConfigType {
     private static configNames = new Map<string, number>();
     private static configs: VarBitType[] = [];
 
-    static load(dir: string) {
+    static load(dir: string, configJag?: Jagfile) {
         if (!fs.existsSync(`${dir}/server/varbit.dat`)) {
             return;
         }
 
         const server = Packet.load(`${dir}/server/varbit.dat`);
-        const jag = Jagfile.load(`${dir}/client/config`);
+        const jag = configJag ?? Jagfile.load(`${dir}/client/config`);
         this.parse(server, jag);
     }
 

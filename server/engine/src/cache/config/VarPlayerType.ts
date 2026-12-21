@@ -17,13 +17,13 @@ export default class VarPlayerType extends ConfigType {
     // engine-level client <-> server varp
     static RUN = 0;
 
-    static load(dir: string) {
+    static load(dir: string, configJag?: Jagfile) {
         if (!fs.existsSync(`${dir}/server/varp.dat`)) {
             return;
         }
 
         const server = Packet.load(`${dir}/server/varp.dat`);
-        const jag = Jagfile.load(`${dir}/client/config`);
+        const jag = configJag ?? Jagfile.load(`${dir}/client/config`);
         this.parse(server, jag);
     }
 

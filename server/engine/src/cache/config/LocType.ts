@@ -12,13 +12,13 @@ export default class LocType extends ConfigType {
     static configNames: Map<string, number> = new Map();
     static configs: LocType[] = [];
 
-    static load(dir: string) {
+    static load(dir: string, configJag?: Jagfile) {
         if (!fs.existsSync(`${dir}/server/loc.dat`)) {
             return;
         }
 
         const server = Packet.load(`${dir}/server/loc.dat`);
-        const jag = Jagfile.load(`${dir}/client/config`);
+        const jag = configJag ?? Jagfile.load(`${dir}/client/config`);
         this.parse(server, jag);
     }
 

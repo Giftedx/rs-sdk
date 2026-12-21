@@ -12,14 +12,21 @@ export default class ScriptProvider {
     public static readonly COMPILER_VERSION = 27;
 
     /**
-     * Array of loaded scripts.
+     * Array of decoded scripts (populated lazily on first access).
      */
     private static scripts: ScriptFile[] = [];
 
     /**
-     * Mapping of unique trigger + type/category/global key to script.
+     * Raw script.dat backing buffer and per-id slices for lazy ScriptFile.decode.
      */
-    private static scriptLookup = new Map<number, ScriptFile>();
+    private static rawDat: Uint8Array = new Uint8Array(0);
+    private static rawOffsets: Int32Array = new Int32Array(0);
+    private static rawSizes: Int32Array = new Int32Array(0);
+
+    /**
+     * Mapping of unique trigger + type/category/global key to script id.
+     */
+    private static scriptLookupId = new Map<number, number>();
 
     /**
      * Mapping of script names to its id.
@@ -51,10 +58,15 @@ export default class ScriptProvider {
             printFatalError('\nFatal: Scripts were compiled with an incompatible script compiler. Please run `npm install`, then `npm run build`, and restart the server.');
         }
 
+        const raw = dat.data;
+        const rawBuf = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
         const scripts = new Array<ScriptFile>(entries);
+        const rawOffsets = new Int32Array(entries);
+        const rawSizes = new Int32Array(entries);
         const scriptNames = new Map<string, number>();
-        const scriptLookup = new Map<number, ScriptFile>();
+        const scriptLookupId = new Map<number, number>();
 
+        let offset = dat.pos;
         let loaded = 0;
         for (let id = 0; id < entries; id++) {
             const size = idx.g4s();
@@ -63,15 +75,36 @@ export default class ScriptProvider {
             }
 
             try {
-                const data: Uint8Array = new Uint8Array(size);
-                dat.gdata(data, 0, data.length);
-                const script = ScriptFile.decode(id, new Packet(data));
-                scripts[id] = script;
-                scriptNames.set(script.name, id);
+                const end = offset + size;
+                if (size < 16 || end > raw.length) {
+                    throw new Error('Invalid script file (minimum length)');
+                }
+                const trailerLen = (raw[end - 2] << 8) | raw[end - 1];
+                const trailerPos = size - trailerLen - 12 - 2;
+                if (trailerPos < 0 || trailerPos >= size) {
+                    throw new Error('Invalid script file (bad trailer pos)');
+                }
 
-                // add the script to lookup table if the value isn't -1
-                if (script.info.lookupKey !== 0xffffffff) {
-                    scriptLookup.set(script.info.lookupKey, script);
+                const nameEnd = raw.indexOf(0, offset);
+                if (nameEnd === -1 || nameEnd >= end) {
+                    throw new Error('Invalid script file (missing name)');
+                }
+                const pathEnd = raw.indexOf(0, nameEnd + 1);
+                if (pathEnd === -1 || pathEnd + 5 > end) {
+                    throw new Error('Invalid script file (missing source path)');
+                }
+
+                const scriptName = nameEnd > offset ? rawBuf.toString('latin1', offset, nameEnd) : '';
+                const kp = pathEnd + 1;
+                const lookupKey = (raw[kp] << 24) | (raw[kp + 1] << 16) | (raw[kp + 2] << 8) | raw[kp + 3];
+
+                rawOffsets[id] = offset;
+                rawSizes[id] = size;
+                offset = end;
+
+                scriptNames.set(scriptName, id);
+                if (lookupKey !== 0xffffffff) {
+                    scriptLookupId.set(lookupKey, id);
                 }
 
                 loaded++;
@@ -82,10 +115,28 @@ export default class ScriptProvider {
             }
         }
 
+        dat.pos = offset;
         ScriptProvider.scripts = scripts;
+        ScriptProvider.rawDat = raw;
+        ScriptProvider.rawOffsets = rawOffsets;
+        ScriptProvider.rawSizes = rawSizes;
         ScriptProvider.scriptNames = scriptNames;
-        ScriptProvider.scriptLookup = scriptLookup;
+        ScriptProvider.scriptLookupId = scriptLookupId;
         return loaded;
+    }
+
+    private static decodeLazy(id: number): ScriptFile | undefined {
+        if (id < 0 || id >= this.rawSizes.length) {
+            return undefined;
+        }
+        const size = this.rawSizes[id];
+        if (size === 0) {
+            return undefined;
+        }
+        const off = this.rawOffsets[id];
+        const script = ScriptFile.decode(id, new Packet(this.rawDat.subarray(off, off + size)));
+        this.scripts[id] = script;
+        return script;
     }
 
     /**
@@ -94,7 +145,11 @@ export default class ScriptProvider {
      * @returns The script.
      */
     static get(id: number): ScriptFile | undefined {
-        return this.scripts[id];
+        const script = this.scripts[id];
+        if (script !== undefined) {
+            return script;
+        }
+        return this.decodeLazy(id);
     }
 
     /**
@@ -107,7 +162,7 @@ export default class ScriptProvider {
         if (id === undefined) {
             return undefined;
         }
-        return ScriptProvider.scripts[id];
+        return ScriptProvider.get(id);
     }
 
     /**
@@ -122,15 +177,16 @@ export default class ScriptProvider {
      * @param category The script subject category id.
      */
     static getByTrigger(trigger: TargetOp, type: number = -1, category: number = -1): ScriptFile | undefined {
-        let script = ScriptProvider.scriptLookup.get(trigger | (0x2 << 8) | (type << 10));
-        if (script) {
-            return script;
+        let id = ScriptProvider.scriptLookupId.get(trigger | (0x2 << 8) | (type << 10));
+        if (id !== undefined) {
+            return ScriptProvider.get(id);
         }
-        script = ScriptProvider.scriptLookup.get(trigger | (0x1 << 8) | (category << 10));
-        if (script) {
-            return script;
+        id = ScriptProvider.scriptLookupId.get(trigger | (0x1 << 8) | (category << 10));
+        if (id !== undefined) {
+            return ScriptProvider.get(id);
         }
-        return ScriptProvider.scriptLookup.get(trigger);
+        id = ScriptProvider.scriptLookupId.get(trigger);
+        return id !== undefined ? ScriptProvider.get(id) : undefined;
     }
 
     /**
@@ -145,11 +201,14 @@ export default class ScriptProvider {
      * @param category The script subject category id.
      */
     static getByTriggerSpecific(trigger: ServerTriggerType, type: number = -1, category: number = -1): ScriptFile | undefined {
+        let id: number | undefined;
         if (type !== -1) {
-            return ScriptProvider.scriptLookup.get(trigger | (0x2 << 8) | (type << 10));
+            id = ScriptProvider.scriptLookupId.get(trigger | (0x2 << 8) | (type << 10));
         } else if (category !== -1) {
-            return ScriptProvider.scriptLookup.get(trigger | (0x1 << 8) | (category << 10));
+            id = ScriptProvider.scriptLookupId.get(trigger | (0x1 << 8) | (category << 10));
+        } else {
+            id = ScriptProvider.scriptLookupId.get(trigger);
         }
-        return ScriptProvider.scriptLookup.get(trigger);
+        return id !== undefined ? ScriptProvider.get(id) : undefined;
     }
 }
