@@ -460,6 +460,27 @@ export function dispatch(c: LiteClient, opcode: number, buf: Packet, psize: numb
             c.notifyChatBackInputOpen();
             return;
         }
+        case ServerProt.HINT_ARROW: {
+            const type = buf.g1();
+            if (type >= 2 && type <= 6) {
+                // The five coordinate variants target the centre or one edge of a tile.
+                c.hintType = 2;
+                c.hintOffsetX = type === 3 ? 0 : type === 4 ? 128 : 64;
+                c.hintOffsetZ = type === 5 ? 0 : type === 6 ? 128 : 64;
+                c.hintTileX = buf.g2();
+                c.hintTileZ = buf.g2();
+                c.hintHeight = buf.g1();
+            } else if (type === 1) {
+                c.hintType = type;
+                c.hintNpc = buf.g2();
+            } else if (type === 10) {
+                c.hintType = type;
+                c.hintPlayer = buf.g2();
+            } else {
+                c.hintType = 0;
+            }
+            return;
+        }
         case ServerProt.UNSET_MAP_FLAG: {
             c.minimapFlagX = 0;
             c.mapFlagUnsetCount++;
