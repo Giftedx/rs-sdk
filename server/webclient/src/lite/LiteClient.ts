@@ -141,6 +141,13 @@ export class LiteClient {
     playerOpPriority: boolean[] = [false, false, false, false, false];
     tutComId = -1;
     hintType = 0;
+    hintNpc = 0;
+    hintPlayer = 0;
+    hintTileX = 0;
+    hintTileZ = 0;
+    hintOffsetX = 0;
+    hintOffsetZ = 0;
+    hintHeight = 0;
     dialogHistory: Array<{ text: string[]; tick: number; interfaceId: number }> = [];
     lastCapturedDialogId = -1;
     designGender = true;
