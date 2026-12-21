@@ -92,6 +92,7 @@ export default class GameMap {
         }
 
         const lands: Int8Array = new Int8Array(GameMap.MAPSQUARE);
+        const mapsquareZones: Uint32Array[] = new Array(256);
         const emptyBytes = new Uint8Array(0);
         const zipPath = 'data/pack/.cache/maps-server.zip';
         if (GameMap.cachedMapZip !== null || fs.existsSync(zipPath)) {
@@ -113,12 +114,12 @@ export default class GameMap {
                 const mapsquareX: number = mx << 6;
                 const mapsquareZ: number = mz << 6;
 
-                this.loadNpcs(new Packet(mapEntries[`n${mx}_${mz}`] ?? emptyBytes), mapsquareX, mapsquareZ);
-                this.loadObjs(new Packet(mapEntries[`o${mx}_${mz}`] ?? emptyBytes), mapsquareX, mapsquareZ);
+                this.loadNpcs(mapEntries[`n${mx}_${mz}`] ?? emptyBytes, mapsquareX, mapsquareZ);
+                this.loadObjs(mapEntries[`o${mx}_${mz}`] ?? emptyBytes, mapsquareX, mapsquareZ);
                 // collision
                 lands.fill(0);
-                this.loadGround(lands, new Packet(mapEntries[`m${mx}_${mz}`]), mapsquareX, mapsquareZ);
-                this.loadLocations(lands, new Packet(mapEntries[`l${mx}_${mz}`]), mapsquareX, mapsquareZ);
+                this.loadGround(lands, mapEntries[`m${mx}_${mz}`], mapsquareX, mapsquareZ, mapsquareZones);
+                this.loadLocations(lands, mapEntries[`l${mx}_${mz}`], mapsquareX, mapsquareZ, mapsquareZones);
             }
         } else {
             const path: string = 'data/pack/server/maps/';
@@ -128,12 +129,12 @@ export default class GameMap {
                 const mapsquareX: number = mx << 6;
                 const mapsquareZ: number = mz << 6;
 
-                this.loadNpcs(Packet.load(`${path}n${mx}_${mz}`), mapsquareX, mapsquareZ);
-                this.loadObjs(Packet.load(`${path}o${mx}_${mz}`), mapsquareX, mapsquareZ);
+                this.loadNpcs(Packet.load(`${path}n${mx}_${mz}`).data, mapsquareX, mapsquareZ);
+                this.loadObjs(Packet.load(`${path}o${mx}_${mz}`).data, mapsquareX, mapsquareZ);
                 // collision
                 lands.fill(0);
-                this.loadGround(lands, Packet.load(`${path}m${mx}_${mz}`), mapsquareX, mapsquareZ);
-                this.loadLocations(lands, Packet.load(`${path}l${mx}_${mz}`), mapsquareX, mapsquareZ);
+                this.loadGround(lands, Packet.load(`${path}m${mx}_${mz}`).data, mapsquareX, mapsquareZ, mapsquareZones);
+                this.loadLocations(lands, Packet.load(`${path}l${mx}_${mz}`).data, mapsquareX, mapsquareZ, mapsquareZones);
             }
         }
 
@@ -206,10 +207,9 @@ export default class GameMap {
         return this.zonemap.objCount();
     }
 
-    private loadNpcs(packet: Packet, mapsquareX: number, mapsquareZ: number): void {
-        const data = packet.data;
+    private loadNpcs(data: Uint8Array, mapsquareX: number, mapsquareZ: number): void {
         const len = data.length;
-        let pos = packet.pos;
+        let pos = 0;
         const members = this.members;
         const geDisabled = !Environment.GE_ENABLED;
         const geTellerId = geDisabled ? NpcType.getId('grand_exchange_teller') : -1;
@@ -246,13 +246,11 @@ export default class GameMap {
                 }
             }
         }
-        packet.pos = pos;
     }
 
-    private loadObjs(packet: Packet, mapsquareX: number, mapsquareZ: number): void {
-        const data = packet.data;
+    private loadObjs(data: Uint8Array, mapsquareX: number, mapsquareZ: number): void {
         const len = data.length;
-        let pos = packet.pos;
+        let pos = 0;
         const members = this.members;
         while (pos < len) {
             const packed = (data[pos] << 8) | data[pos + 1];
@@ -278,12 +276,10 @@ export default class GameMap {
                 }
             }
         }
-        packet.pos = pos;
     }
 
-    private loadGround(lands: Int8Array, packet: Packet, mapsquareX: number, mapsquareZ: number): void {
-        const data = packet.data;
-        let pos = packet.pos;
+    private loadGround(lands: Int8Array, data: Uint8Array, mapsquareX: number, mapsquareZ: number, mapsquareZones: Uint32Array[]): void {
+        let pos = 0;
         for (let idx = 0; idx < GameMap.MAPSQUARE; idx++) {
             while (true) {
                 const opcode: number = data[pos++];
@@ -301,21 +297,14 @@ export default class GameMap {
                 }
             }
         }
-        packet.pos = pos;
 
         if (this.members) {
             const cf = rsmod.collisionFlags;
-            const planeZones: Uint32Array[] = new Array(64);
             for (let level: number = 0; level < GameMap.Y; level++) {
-                for (let zx = 0; zx < 8; zx++) {
-                    const ax = mapsquareX + (zx << 3);
-                    for (let zz = 0; zz < 8; zz++) {
-                        planeZones[zx | (zz << 3)] = cf.allocateAndGetZone(ax, mapsquareZ + (zz << 3), level);
-                    }
-                }
+                const planeBase = level << 6;
+                cf.allocateMapsquarePlane(mapsquareX, mapsquareZ, level, mapsquareZones, planeBase);
                 const levelBase = level << 12;
                 for (let x: number = 0; x < GameMap.X; x++) {
-                    const absoluteX: number = x + mapsquareX;
                     const xBase = levelBase | (x << 6);
                     const b1Base = 0x1000 | (x << 6);
                     const zx = x >> 3;
@@ -325,7 +314,8 @@ export default class GameMap {
                         if ((land & (GameMap.REMOVE_ROOFS | GameMap.BLOCK_MAP_SQUARE)) === 0) {
                             continue;
                         }
-                        const zone = planeZones[zx | ((z >> 3) << 3)];
+                        const zoneSlot = zx | ((z >> 3) << 3);
+                        const zone = mapsquareZones[planeBase | zoneSlot];
                         const tile = lx | ((z & 7) << 3);
                         if ((land & GameMap.REMOVE_ROOFS) !== GameMap.OPEN) {
                             zone[tile] = (zone[tile] | CollisionFlag.ROOF) >>> 0;
@@ -337,7 +327,8 @@ export default class GameMap {
                         if (!bridged) {
                             zone[tile] = (zone[tile] | CollisionFlag.FLOOR) >>> 0;
                         } else if (level > 0) {
-                            cf.add(absoluteX, z + mapsquareZ, level - 1, CollisionFlag.FLOOR);
+                            const belowZone = mapsquareZones[((level - 1) << 6) | zoneSlot];
+                            belowZone[tile] = (belowZone[tile] | CollisionFlag.FLOOR) >>> 0;
                         }
                     }
                 }
@@ -383,10 +374,11 @@ export default class GameMap {
         }
     }
 
-    private loadLocations(lands: Int8Array, packet: Packet, mapsquareX: number, mapsquareZ: number): void {
-        const data = packet.data;
-        let pos = packet.pos;
+    private loadLocations(lands: Int8Array, data: Uint8Array, mapsquareX: number, mapsquareZ: number, mapsquareZones: Uint32Array[]): void {
+        let pos = 0;
         const members = this.members;
+        const cf = rsmod.collisionFlags;
+        const useStaticColl = members && !cf.isDirtyTracking();
         const geDisabled = !Environment.GE_ENABLED;
         const geBoothId = geDisabled ? LocType.getId('grand_exchange_booth') : -1;
         const bankTableId = geDisabled ? LocType.getId('banktable') : -1;
@@ -454,13 +446,21 @@ export default class GameMap {
                         zone.addStaticLoc(loc);
                         loc.change(bankTableId, shape, angle);
                         if (blockwalk) {
-                            changeLocCollision(shape, angle, blockrange, length, width, active, absoluteX, absoluteZ, actualLevel, true);
+                            if (useStaticColl) {
+                                cf.addLocStatic(mapsquareZones, mapsquareX, mapsquareZ, x, z, actualLevel, shape, angle, blockrange, length, width, active);
+                            } else {
+                                changeLocCollision(shape, angle, blockrange, length, width, active, absoluteX, absoluteZ, actualLevel, true);
+                            }
                         }
                         continue;
                     }
 
                     if (blockwalk) {
-                        changeLocCollision(shape, angle, blockrange, length, width, active, absoluteX, absoluteZ, actualLevel, true);
+                        if (useStaticColl) {
+                            cf.addLocStatic(mapsquareZones, mapsquareX, mapsquareZ, x, z, actualLevel, shape, angle, blockrange, length, width, active);
+                        } else {
+                            changeLocCollision(shape, angle, blockrange, length, width, active, absoluteX, absoluteZ, actualLevel, true);
+                        }
                     }
 
                     if (active) {
@@ -471,7 +471,6 @@ export default class GameMap {
             b0 = data[pos];
             locIdOffset = b0 < 0x80 ? data[pos++] : (((data[pos++] << 8) | data[pos++]) - 0x8000);
         }
-        packet.pos = pos;
     }
 
     private loadCsvMap(map: Set<number>, csv: string[]): void {

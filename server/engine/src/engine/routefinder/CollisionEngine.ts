@@ -14,7 +14,7 @@ export default class CollisionEngine {
     layoutVersion: number = 0;
     dirtyVersion: number = 0;
     private count: number = 0;
-    private baseline: Map<number, Uint32Array> | null = null;
+    private baseline: Map<number, Uint32Array | null> | null = null;
     // Flat 512 KB exact bitmap for zx < 512 (x < 4096, 100% of Rev 289 coordinates) + overflow Set for zx >= 512
     // fronted by a 16 KB L1-hot exact-key cache of recently confirmed dirty zoneIndex values.
     private dirtyBits: Uint8Array | null = null;
@@ -229,28 +229,23 @@ export default class CollisionEngine {
             if ((bits[byte] & bit) === 0) {
                 bits[byte] |= bit;
                 this.dirtyList!.push(zoneIndex);
+                const page = this.pages[zoneIndex >>> 12];
+                const orig = page ? page[zoneIndex & 0xfff] : undefined;
+                this.baseline!.set(zoneIndex, orig !== undefined ? orig.slice() : null);
             }
         } else if (!this.dirtyOverflow!.has(zoneIndex)) {
             this.dirtyOverflow!.add(zoneIndex);
             this.dirtyList!.push(zoneIndex);
+            const page = this.pages[zoneIndex >>> 12];
+            const orig = page ? page[zoneIndex & 0xfff] : undefined;
+            this.baseline!.set(zoneIndex, orig !== undefined ? orig.slice() : null);
         }
         cache[slot] = zoneIndex;
     }
 
     freezeBaseline(): void {
-        const snap = new Map<number, Uint32Array>();
-        for (let hi = 0; hi < 4096; hi++) {
-            const page = this.pages[hi];
-            if (!page) continue;
-            const hiShift = hi << 12;
-            for (let lo = 0; lo < 4096; lo++) {
-                const zone = page[lo];
-                if (zone !== undefined) {
-                    snap.set(hiShift | lo, zone.slice());
-                }
-            }
-        }
-        this.baseline = snap;
+        // Lazy CoW baseline: only zones actually mutated after freezeBaseline() are snapshotted in markDirty().
+        this.baseline = new Map();
         this.dirtyBits = new Uint8Array(524288);
         this.dirtyCache = new Int32Array(4096).fill(-1);
         this.dirtyOverflow = new Set();
@@ -280,7 +275,7 @@ export default class CollisionEngine {
                 const hi = idx >>> 12;
                 const lo = idx & 0xfff;
                 const base = this.baseline.get(idx);
-                if (base !== undefined) {
+                if (base !== null && base !== undefined) {
                     let page = this.pages[hi];
                     if (!page) {
                         page = new Array(4096);
@@ -302,6 +297,7 @@ export default class CollisionEngine {
                 }
                 this.bumpEpoch(idx);
             }
+            this.baseline.clear();
             dirtyCache.fill(-1);
             dirtyOverflow.clear();
             dirtyList.length = 0;
@@ -347,6 +343,240 @@ export default class CollisionEngine {
 
     allocateAndGetZone(x: number, z: number, y: number): Uint32Array {
         return this.allocateIfAbsentByIndex(((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22));
+    }
+
+    /**
+     * Bulk-allocates all 64 zones of a 64x64 mapsquare plane from a single 16 KiB slab
+     * during world startup (when dirty tracking is off), populating outZones[outOffset..outOffset+63].
+     */
+    allocateMapsquarePlane(mapsquareX: number, mapsquareZ: number, level: number, outZones: Uint32Array[], outOffset: number): void {
+        if (this.dirtyBits !== null) {
+            for (let zx = 0; zx < 8; zx++) {
+                const ax = mapsquareX + (zx << 3);
+                for (let zz = 0; zz < 8; zz++) {
+                    outZones[outOffset + (zx | (zz << 3))] = this.allocateAndGetZone(ax, mapsquareZ + (zz << 3), level);
+                }
+            }
+            return;
+        }
+        const baseZx = (mapsquareX >> 3) & 0x7ff;
+        const baseZz = (mapsquareZ >> 3) & 0x7ff;
+        const yBits = (level & 0x3) << 22;
+        const pages = this.pages;
+        let slab: Uint32Array | null = null;
+        let slabOff = 0;
+        let added = 0;
+        for (let zz = 0; zz < 8; zz++) {
+            const zzBits = (((baseZz + zz) & 0x7ff) << 11) | yBits;
+            const outRow = outOffset + (zz << 3);
+            for (let zx = 0; zx < 8; zx++) {
+                const idx = ((baseZx + zx) & 0x7ff) | zzBits;
+                const hi = idx >>> 12;
+                let page = pages[hi];
+                if (!page) {
+                    page = new Array(4096);
+                    pages[hi] = page;
+                }
+                const lo = idx & 0xfff;
+                let zone = page[lo];
+                if (zone === undefined) {
+                    if (slab === null) {
+                        slab = new Uint32Array(64 * 64);
+                    }
+                    zone = slab.subarray(slabOff, slabOff + 64);
+                    slabOff += 64;
+                    page[lo] = zone;
+                    added++;
+                }
+                outZones[outRow | zx] = zone;
+            }
+        }
+        this.count += added;
+    }
+
+    /**
+     * Startup-only fast static loc collision writer using the pre-resolved 4x64 mapsquareZones table.
+     * Writes directly into mapsquareZones when tiles lie inside [0..63]x[0..63] and falls back to
+     * this.add() only for neighbor tiles crossing a mapsquare border.
+     */
+    addLocStatic(
+        mapsquareZones: Uint32Array[],
+        mapsquareX: number,
+        mapsquareZ: number,
+        lx: number,
+        lz: number,
+        y: number,
+        shape: number,
+        angle: number,
+        blockrange: boolean,
+        length: number,
+        width: number,
+        active: number
+    ): void {
+        const planeBase = y << 6;
+        if (shape >= 9 && shape <= 21) {
+            // LocLayer.GROUND
+            const w = angle === LocAngle.NORTH || angle === LocAngle.SOUTH ? length : width;
+            const l = angle === LocAngle.NORTH || angle === LocAngle.SOUTH ? width : length;
+            const mask = blockrange ? CollisionFlag.LOC | CollisionFlag.LOC_PROJ_BLOCKER : CollisionFlag.LOC;
+            if (w === 1 && l === 1) {
+                const zone = mapsquareZones[planeBase | (lx >> 3) | ((lz >> 3) << 3)];
+                const tile = (lx & 7) | ((lz & 7) << 3);
+                zone[tile] = (zone[tile] | mask) >>> 0;
+                return;
+            }
+            if (lx + w <= 64 && lz + l <= 64) {
+                for (let dx = 0; dx < w; dx++) {
+                    const tx = lx + dx;
+                    const zx = tx >> 3;
+                    const tx7 = tx & 7;
+                    for (let dz = 0; dz < l; dz++) {
+                        const tz = lz + dz;
+                        const zone = mapsquareZones[planeBase | zx | ((tz >> 3) << 3)];
+                        const tile = tx7 | ((tz & 7) << 3);
+                        zone[tile] = (zone[tile] | mask) >>> 0;
+                    }
+                }
+                return;
+            }
+            for (let dx = 0; dx < w; dx++) {
+                const tx = lx + dx;
+                for (let dz = 0; dz < l; dz++) {
+                    const tz = lz + dz;
+                    if (((tx | tz) & ~63) === 0) {
+                        const zone = mapsquareZones[planeBase | (tx >> 3) | ((tz >> 3) << 3)];
+                        const tile = (tx & 7) | ((tz & 7) << 3);
+                        zone[tile] = (zone[tile] | mask) >>> 0;
+                    } else {
+                        this.add(mapsquareX + tx, mapsquareZ + tz, y, mask);
+                    }
+                }
+            }
+            return;
+        }
+        if (shape <= 3) {
+            // LocLayer.WALL
+            const zone = mapsquareZones[planeBase | (lx >> 3) | ((lz >> 3) << 3)];
+            const tile = (lx & 7) | ((lz & 7) << 3);
+            if (shape === LocShape.WALL_STRAIGHT) {
+                let srcMask: number;
+                let dstMask: number;
+                let nx = lx;
+                let nz = lz;
+                if (angle === LocAngle.WEST) {
+                    srcMask = blockrange ? CollisionFlag.WALL_WEST | CollisionFlag.WALL_WEST_PROJ_BLOCKER : CollisionFlag.WALL_WEST;
+                    dstMask = blockrange ? CollisionFlag.WALL_EAST | CollisionFlag.WALL_EAST_PROJ_BLOCKER : CollisionFlag.WALL_EAST;
+                    nx = lx - 1;
+                } else if (angle === LocAngle.NORTH) {
+                    srcMask = blockrange ? CollisionFlag.WALL_NORTH | CollisionFlag.WALL_NORTH_PROJ_BLOCKER : CollisionFlag.WALL_NORTH;
+                    dstMask = blockrange ? CollisionFlag.WALL_SOUTH | CollisionFlag.WALL_SOUTH_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH;
+                    nz = lz + 1;
+                } else if (angle === LocAngle.EAST) {
+                    srcMask = blockrange ? CollisionFlag.WALL_EAST | CollisionFlag.WALL_EAST_PROJ_BLOCKER : CollisionFlag.WALL_EAST;
+                    dstMask = blockrange ? CollisionFlag.WALL_WEST | CollisionFlag.WALL_WEST_PROJ_BLOCKER : CollisionFlag.WALL_WEST;
+                    nx = lx + 1;
+                } else {
+                    srcMask = blockrange ? CollisionFlag.WALL_SOUTH | CollisionFlag.WALL_SOUTH_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH;
+                    dstMask = blockrange ? CollisionFlag.WALL_NORTH | CollisionFlag.WALL_NORTH_PROJ_BLOCKER : CollisionFlag.WALL_NORTH;
+                    nz = lz - 1;
+                }
+                zone[tile] = (zone[tile] | srcMask) >>> 0;
+                if (((nx | nz) & ~63) === 0) {
+                    const nzZone = mapsquareZones[planeBase | (nx >> 3) | ((nz >> 3) << 3)];
+                    const nt = (nx & 7) | ((nz & 7) << 3);
+                    nzZone[nt] = (nzZone[nt] | dstMask) >>> 0;
+                } else {
+                    this.add(mapsquareX + nx, mapsquareZ + nz, y, dstMask);
+                }
+            } else if (shape === LocShape.WALL_DIAGONAL_CORNER || shape === LocShape.WALL_SQUARE_CORNER) {
+                let srcMask: number;
+                let dstMask: number;
+                let nx = lx;
+                let nz = lz;
+                if (angle === LocAngle.WEST) {
+                    srcMask = blockrange ? CollisionFlag.WALL_NORTH_WEST | CollisionFlag.WALL_NORTH_WEST_PROJ_BLOCKER : CollisionFlag.WALL_NORTH_WEST;
+                    dstMask = blockrange ? CollisionFlag.WALL_SOUTH_EAST | CollisionFlag.WALL_SOUTH_EAST_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH_EAST;
+                    nx = lx - 1;
+                    nz = lz + 1;
+                } else if (angle === LocAngle.NORTH) {
+                    srcMask = blockrange ? CollisionFlag.WALL_NORTH_EAST | CollisionFlag.WALL_NORTH_EAST_PROJ_BLOCKER : CollisionFlag.WALL_NORTH_EAST;
+                    dstMask = blockrange ? CollisionFlag.WALL_SOUTH_WEST | CollisionFlag.WALL_SOUTH_WEST_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH_WEST;
+                    nx = lx + 1;
+                    nz = lz + 1;
+                } else if (angle === LocAngle.EAST) {
+                    srcMask = blockrange ? CollisionFlag.WALL_SOUTH_EAST | CollisionFlag.WALL_SOUTH_EAST_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH_EAST;
+                    dstMask = blockrange ? CollisionFlag.WALL_NORTH_WEST | CollisionFlag.WALL_NORTH_WEST_PROJ_BLOCKER : CollisionFlag.WALL_NORTH_WEST;
+                    nx = lx + 1;
+                    nz = lz - 1;
+                } else {
+                    srcMask = blockrange ? CollisionFlag.WALL_SOUTH_WEST | CollisionFlag.WALL_SOUTH_WEST_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH_WEST;
+                    dstMask = blockrange ? CollisionFlag.WALL_NORTH_EAST | CollisionFlag.WALL_NORTH_EAST_PROJ_BLOCKER : CollisionFlag.WALL_NORTH_EAST;
+                    nx = lx - 1;
+                    nz = lz - 1;
+                }
+                zone[tile] = (zone[tile] | srcMask) >>> 0;
+                if (((nx | nz) & ~63) === 0) {
+                    const nzZone = mapsquareZones[planeBase | (nx >> 3) | ((nz >> 3) << 3)];
+                    const nt = (nx & 7) | ((nz & 7) << 3);
+                    nzZone[nt] = (nzZone[nt] | dstMask) >>> 0;
+                } else {
+                    this.add(mapsquareX + nx, mapsquareZ + nz, y, dstMask);
+                }
+            } else {
+                // LocShape.WALL_L
+                const west = blockrange ? CollisionFlag.WALL_WEST | CollisionFlag.WALL_WEST_PROJ_BLOCKER : CollisionFlag.WALL_WEST;
+                const east = blockrange ? CollisionFlag.WALL_EAST | CollisionFlag.WALL_EAST_PROJ_BLOCKER : CollisionFlag.WALL_EAST;
+                const north = blockrange ? CollisionFlag.WALL_NORTH | CollisionFlag.WALL_NORTH_PROJ_BLOCKER : CollisionFlag.WALL_NORTH;
+                const south = blockrange ? CollisionFlag.WALL_SOUTH | CollisionFlag.WALL_SOUTH_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH;
+                let srcMask: number;
+                let n1x: number, n1z: number, n1m: number;
+                let n2x: number, n2z: number, n2m: number;
+                if (angle === LocAngle.WEST) {
+                    srcMask = north | west;
+                    n1x = lx - 1; n1z = lz; n1m = east;
+                    n2x = lx; n2z = lz + 1; n2m = south;
+                } else if (angle === LocAngle.NORTH) {
+                    srcMask = north | east;
+                    n1x = lx; n1z = lz + 1; n1m = south;
+                    n2x = lx + 1; n2z = lz; n2m = west;
+                } else if (angle === LocAngle.EAST) {
+                    srcMask = south | east;
+                    n1x = lx + 1; n1z = lz; n1m = west;
+                    n2x = lx; n2z = lz - 1; n2m = north;
+                } else {
+                    srcMask = south | west;
+                    n1x = lx; n1z = lz - 1; n1m = north;
+                    n2x = lx - 1; n2z = lz; n2m = east;
+                }
+                zone[tile] = (zone[tile] | srcMask) >>> 0;
+                if (((n1x | n1z) & ~63) === 0) {
+                    const z1 = mapsquareZones[planeBase | (n1x >> 3) | ((n1z >> 3) << 3)];
+                    const t1 = (n1x & 7) | ((n1z & 7) << 3);
+                    z1[t1] = (z1[t1] | n1m) >>> 0;
+                } else {
+                    this.add(mapsquareX + n1x, mapsquareZ + n1z, y, n1m);
+                }
+                if (((n2x | n2z) & ~63) === 0) {
+                    const z2 = mapsquareZones[planeBase | (n2x >> 3) | ((n2z >> 3) << 3)];
+                    const t2 = (n2x & 7) | ((n2z & 7) << 3);
+                    z2[t2] = (z2[t2] | n2m) >>> 0;
+                } else {
+                    this.add(mapsquareX + n2x, mapsquareZ + n2z, y, n2m);
+                }
+            }
+            return;
+        }
+        if (shape === LocShape.GROUND_DECOR) {
+            if (active === 1) {
+                const zone = mapsquareZones[planeBase | (lx >> 3) | ((lz >> 3) << 3)];
+                const tile = (lx & 7) | ((lz & 7) << 3);
+                zone[tile] = (zone[tile] | CollisionFlag.FLOOR) >>> 0;
+            }
+            return;
+        }
+        if (shape < 0 || shape > 22) {
+            throw new Error(`Unknown loc shape ${shape}`);
+        }
     }
 
     deallocateIfPresent(x: number, z: number, y: number): void {
@@ -439,9 +669,14 @@ export default class CollisionEngine {
     }
 
     changeLoc(x: number, z: number, y: number, width: number, length: number, blockrange: boolean, add: boolean): void {
-        let mask = CollisionFlag.LOC;
-        if (blockrange) {
-            mask |= CollisionFlag.LOC_PROJ_BLOCKER;
+        const mask = blockrange ? CollisionFlag.LOC | CollisionFlag.LOC_PROJ_BLOCKER : CollisionFlag.LOC;
+        if (width === 1 && length === 1) {
+            if (add) {
+                this.add(x, z, y, mask);
+            } else {
+                this.remove(x, z, y, mask);
+            }
+            return;
         }
 
         const area = width * length;
@@ -1379,52 +1614,50 @@ export default class CollisionEngine {
     }
 
     private changeWallStraight(x: number, z: number, y: number, angle: number, blockrange: boolean, add: boolean): void {
-        const west = this.wallMask(CollisionFlag.WALL_WEST, CollisionFlag.WALL_WEST_PROJ_BLOCKER, blockrange);
-        const east = this.wallMask(CollisionFlag.WALL_EAST, CollisionFlag.WALL_EAST_PROJ_BLOCKER, blockrange);
-        const north = this.wallMask(CollisionFlag.WALL_NORTH, CollisionFlag.WALL_NORTH_PROJ_BLOCKER, blockrange);
-        const south = this.wallMask(CollisionFlag.WALL_SOUTH, CollisionFlag.WALL_SOUTH_PROJ_BLOCKER, blockrange);
-
         if (angle === LocAngle.WEST) {
+            const west = blockrange ? CollisionFlag.WALL_WEST | CollisionFlag.WALL_WEST_PROJ_BLOCKER : CollisionFlag.WALL_WEST;
+            const east = blockrange ? CollisionFlag.WALL_EAST | CollisionFlag.WALL_EAST_PROJ_BLOCKER : CollisionFlag.WALL_EAST;
             this.applyWallPair(x, z, y, west, x - 1, z, y, east, add);
         } else if (angle === LocAngle.NORTH) {
+            const north = blockrange ? CollisionFlag.WALL_NORTH | CollisionFlag.WALL_NORTH_PROJ_BLOCKER : CollisionFlag.WALL_NORTH;
+            const south = blockrange ? CollisionFlag.WALL_SOUTH | CollisionFlag.WALL_SOUTH_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH;
             this.applyWallPair(x, z, y, north, x, z + 1, y, south, add);
         } else if (angle === LocAngle.EAST) {
+            const east = blockrange ? CollisionFlag.WALL_EAST | CollisionFlag.WALL_EAST_PROJ_BLOCKER : CollisionFlag.WALL_EAST;
+            const west = blockrange ? CollisionFlag.WALL_WEST | CollisionFlag.WALL_WEST_PROJ_BLOCKER : CollisionFlag.WALL_WEST;
             this.applyWallPair(x, z, y, east, x + 1, z, y, west, add);
         } else if (angle === LocAngle.SOUTH) {
+            const south = blockrange ? CollisionFlag.WALL_SOUTH | CollisionFlag.WALL_SOUTH_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH;
+            const north = blockrange ? CollisionFlag.WALL_NORTH | CollisionFlag.WALL_NORTH_PROJ_BLOCKER : CollisionFlag.WALL_NORTH;
             this.applyWallPair(x, z, y, south, x, z - 1, y, north, add);
-        }
-
-        if (blockrange) {
-            this.changeWallStraight(x, z, y, angle, false, add);
         }
     }
 
     private changeWallCorner(x: number, z: number, y: number, angle: number, blockrange: boolean, add: boolean): void {
-        const northWest = this.wallMask(CollisionFlag.WALL_NORTH_WEST, CollisionFlag.WALL_NORTH_WEST_PROJ_BLOCKER, blockrange);
-        const southEast = this.wallMask(CollisionFlag.WALL_SOUTH_EAST, CollisionFlag.WALL_SOUTH_EAST_PROJ_BLOCKER, blockrange);
-        const northEast = this.wallMask(CollisionFlag.WALL_NORTH_EAST, CollisionFlag.WALL_NORTH_EAST_PROJ_BLOCKER, blockrange);
-        const southWest = this.wallMask(CollisionFlag.WALL_SOUTH_WEST, CollisionFlag.WALL_SOUTH_WEST_PROJ_BLOCKER, blockrange);
-
         if (angle === LocAngle.WEST) {
-            this.applyWallPair(x, z, y, northWest, x - 1, z + 1, y, southEast, add);
+            const nw = blockrange ? CollisionFlag.WALL_NORTH_WEST | CollisionFlag.WALL_NORTH_WEST_PROJ_BLOCKER : CollisionFlag.WALL_NORTH_WEST;
+            const se = blockrange ? CollisionFlag.WALL_SOUTH_EAST | CollisionFlag.WALL_SOUTH_EAST_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH_EAST;
+            this.applyWallPair(x, z, y, nw, x - 1, z + 1, y, se, add);
         } else if (angle === LocAngle.NORTH) {
-            this.applyWallPair(x, z, y, northEast, x + 1, z + 1, y, southWest, add);
+            const ne = blockrange ? CollisionFlag.WALL_NORTH_EAST | CollisionFlag.WALL_NORTH_EAST_PROJ_BLOCKER : CollisionFlag.WALL_NORTH_EAST;
+            const sw = blockrange ? CollisionFlag.WALL_SOUTH_WEST | CollisionFlag.WALL_SOUTH_WEST_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH_WEST;
+            this.applyWallPair(x, z, y, ne, x + 1, z + 1, y, sw, add);
         } else if (angle === LocAngle.EAST) {
-            this.applyWallPair(x, z, y, southEast, x + 1, z - 1, y, northWest, add);
+            const se = blockrange ? CollisionFlag.WALL_SOUTH_EAST | CollisionFlag.WALL_SOUTH_EAST_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH_EAST;
+            const nw = blockrange ? CollisionFlag.WALL_NORTH_WEST | CollisionFlag.WALL_NORTH_WEST_PROJ_BLOCKER : CollisionFlag.WALL_NORTH_WEST;
+            this.applyWallPair(x, z, y, se, x + 1, z - 1, y, nw, add);
         } else if (angle === LocAngle.SOUTH) {
-            this.applyWallPair(x, z, y, southWest, x - 1, z - 1, y, northEast, add);
-        }
-
-        if (blockrange) {
-            this.changeWallCorner(x, z, y, angle, false, add);
+            const sw = blockrange ? CollisionFlag.WALL_SOUTH_WEST | CollisionFlag.WALL_SOUTH_WEST_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH_WEST;
+            const ne = blockrange ? CollisionFlag.WALL_NORTH_EAST | CollisionFlag.WALL_NORTH_EAST_PROJ_BLOCKER : CollisionFlag.WALL_NORTH_EAST;
+            this.applyWallPair(x, z, y, sw, x - 1, z - 1, y, ne, add);
         }
     }
 
     private changeWallL(x: number, z: number, y: number, angle: number, blockrange: boolean, add: boolean): void {
-        const west = this.wallMask(CollisionFlag.WALL_WEST, CollisionFlag.WALL_WEST_PROJ_BLOCKER, blockrange);
-        const east = this.wallMask(CollisionFlag.WALL_EAST, CollisionFlag.WALL_EAST_PROJ_BLOCKER, blockrange);
-        const north = this.wallMask(CollisionFlag.WALL_NORTH, CollisionFlag.WALL_NORTH_PROJ_BLOCKER, blockrange);
-        const south = this.wallMask(CollisionFlag.WALL_SOUTH, CollisionFlag.WALL_SOUTH_PROJ_BLOCKER, blockrange);
+        const west = blockrange ? CollisionFlag.WALL_WEST | CollisionFlag.WALL_WEST_PROJ_BLOCKER : CollisionFlag.WALL_WEST;
+        const east = blockrange ? CollisionFlag.WALL_EAST | CollisionFlag.WALL_EAST_PROJ_BLOCKER : CollisionFlag.WALL_EAST;
+        const north = blockrange ? CollisionFlag.WALL_NORTH | CollisionFlag.WALL_NORTH_PROJ_BLOCKER : CollisionFlag.WALL_NORTH;
+        const south = blockrange ? CollisionFlag.WALL_SOUTH | CollisionFlag.WALL_SOUTH_PROJ_BLOCKER : CollisionFlag.WALL_SOUTH;
 
         if (angle === LocAngle.WEST) {
             this.applyWallSingle(x, z, y, north | west, add);
@@ -1443,17 +1676,6 @@ export default class CollisionEngine {
             this.applyWallSingle(x, z - 1, y, north, add);
             this.applyWallSingle(x - 1, z, y, east, add);
         }
-
-        if (blockrange) {
-            this.changeWallL(x, z, y, angle, false, add);
-        }
-    }
-
-    private wallMask(normal: number, projectile: number, blockrange: boolean): number {
-        if (blockrange) {
-            return projectile;
-        }
-        return normal;
     }
 
     private applyWallPair(srcX: number, srcZ: number, srcY: number, srcMask: number, dstX: number, dstZ: number, dstY: number, dstMask: number, add: boolean): void {

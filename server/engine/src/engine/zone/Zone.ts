@@ -34,6 +34,7 @@ import ServerGameProtRepository from '#/network/game/server/ServerGameProtReposi
 import DoublyLinkList from '#/datastruct/DoublyLinkList.js';
 
 const DONE: IteratorResult<never> = { value: undefined as never, done: true };
+const EMPTY_EVENTS: ReadonlySet<ZoneEvent> = new Set();
 const EMPTY_ITER: IterableIterator<never> = {
     next() {
         return DONE;
@@ -106,32 +107,34 @@ export default class Zone {
     readonly z: number;
     readonly level: number;
 
-    // zone entities
-    private readonly players: DoublyLinkList<Player> = new DoublyLinkList();
-    private readonly npcs: DoublyLinkList<Npc> = new DoublyLinkList();
-    private readonly locs: LinkList<Loc> = new LinkList();
-    private readonly objs: LinkList<Obj> = new LinkList();
+    // zone entities (allocated lazily on first write to avoid ~150k idle collections at world init)
+    private players: DoublyLinkList<Player> | null = null;
+    private npcs: DoublyLinkList<Npc> | null = null;
+    private locs: LinkList<Loc> | null = null;
+    private objs: LinkList<Obj> | null = null;
     private playersCount: number = 0;
     private npcsCount: number = 0;
     private locsCount: number = 0;
     private objsCount: number = 0;
-    private readonly entityEvents: Map<NonPathingEntity, ZoneEvent[]>;
+    private entityEvents: Map<NonPathingEntity, ZoneEvent[]> | null = null;
 
     // zone events
-    private readonly events: Set<ZoneEvent>;
+    private _events: Set<ZoneEvent> | null = null;
     private shared: Uint8Array | null = null;
     private baselineSaved: boolean = false;
     private baselineLocs: Loc[] | null = null;
     private baselineObjs: Array<{ obj: Obj; count: number }> | null = null;
 
+    // Lazy accessor preserves direct `(zone as any).events` test hooks while keeping idle zones allocation-free.
+    private get events(): Set<ZoneEvent> {
+        return this._events ?? (this._events = new Set());
+    }
+
     constructor(index: number) {
         this.index = index;
-        const coord: CoordGrid = ZoneMap.unpackIndex(index);
-        this.x = coord.x >> 3;
-        this.z = coord.z >> 3;
-        this.level = coord.level;
-        this.events = new Set();
-        this.entityEvents = new Map();
+        this.x = index & 0x7ff;
+        this.z = (index >> 11) & 0x7ff;
+        this.level = index >> 22;
     }
 
     private markDirty(): void {
@@ -139,8 +142,8 @@ export default class Zone {
             return;
         }
         this.baselineSaved = true;
-        this.baselineLocs = Array.from(this.locs.all());
-        this.baselineObjs = Array.from(this.objs.all(), obj => ({ obj, count: obj.baseCount }));
+        this.baselineLocs = this.locs !== null ? Array.from(this.locs.all()) : [];
+        this.baselineObjs = this.objs !== null ? Array.from(this.objs.all(), obj => ({ obj, count: obj.baseCount })) : [];
         World.gameMap.markZoneDirty(this);
     }
 
@@ -149,36 +152,46 @@ export default class Zone {
             this.reset();
             return;
         }
-        for (const loc of Array.from(this.locs.all())) {
-            loc.unlink();
-            loc.setLifeCycle(-1);
+        if (this.locs !== null) {
+            for (const loc of Array.from(this.locs.all())) {
+                loc.unlink();
+                loc.setLifeCycle(-1);
+            }
         }
         const savedLocs = this.baselineLocs ?? [];
-        for (let i = 0; i < savedLocs.length; i++) {
-            const loc = savedLocs[i];
-            loc.revert();
-            loc.isActive = true;
-            loc.setLifeCycle(-1);
-            loc.lastLifecycleTick = -1;
-            this.locs.addTail(loc);
+        if (savedLocs.length > 0) {
+            const locs = this.locs ?? (this.locs = new LinkList());
+            for (let i = 0; i < savedLocs.length; i++) {
+                const loc = savedLocs[i];
+                loc.revert();
+                loc.isActive = true;
+                loc.setLifeCycle(-1);
+                loc.lastLifecycleTick = -1;
+                locs.addTail(loc);
+            }
         }
         this.locsCount = savedLocs.length;
 
-        for (const obj of Array.from(this.objs.all())) {
-            obj.unlink();
-            obj.setLifeCycle(-1);
+        if (this.objs !== null) {
+            for (const obj of Array.from(this.objs.all())) {
+                obj.unlink();
+                obj.setLifeCycle(-1);
+            }
         }
         const savedObjs = this.baselineObjs ?? [];
-        for (let i = 0; i < savedObjs.length; i++) {
-            const { obj, count } = savedObjs[i];
-            obj.count = count;
-            obj.isActive = true;
-            obj.receiver64 = Obj.NO_RECEIVER;
-            obj.reveal = -1;
-            obj.lastChange = -1;
-            obj.setLifeCycle(-1);
-            obj.lastLifecycleTick = -1;
-            this.objs.addTail(obj);
+        if (savedObjs.length > 0) {
+            const objs = this.objs ?? (this.objs = new LinkList());
+            for (let i = 0; i < savedObjs.length; i++) {
+                const { obj, count } = savedObjs[i];
+                obj.count = count;
+                obj.isActive = true;
+                obj.receiver64 = Obj.NO_RECEIVER;
+                obj.reveal = -1;
+                obj.lastChange = -1;
+                obj.setLifeCycle(-1);
+                obj.lastLifecycleTick = -1;
+                objs.addTail(obj);
+            }
         }
         this.objsCount = savedObjs.length;
 
@@ -206,29 +219,29 @@ export default class Zone {
 
     // rs-sdk: read-only view of this tick's zone events for the world feed (web/worldfeed.ts).
     get queuedEvents(): ReadonlySet<ZoneEvent> {
-        return this.events;
+        return this._events ?? EMPTY_EVENTS;
     }
 
     enter(entity: PathingEntity): void {
         if (entity instanceof Player) {
-            this.players.addTail(entity);
+            (this.players ?? (this.players = new DoublyLinkList())).addTail(entity);
             this.playersCount++;
             World.gameMap.getZoneGrid(this.level).flag(this.x, this.z);
         } else if (entity instanceof Npc) {
-            this.npcs.addTail(entity);
+            (this.npcs ?? (this.npcs = new DoublyLinkList())).addTail(entity);
             this.npcsCount++;
         }
     }
 
     forEachNpc(cb: (npc: Npc) => void): void {
-        if (this.npcsCount === 0) {
+        if (this.npcsCount === 0 || this.npcs === null) {
             return;
         }
         this.npcs.forEach(cb);
     }
 
     getNpcList(): DoublyLinkList<Npc> {
-        return this.npcs;
+        return this.npcs ?? (this.npcs = new DoublyLinkList());
     }
 
     leave(entity: PathingEntity): void {
@@ -244,12 +257,12 @@ export default class Zone {
     }
 
     computeShared(): void {
-        if (this.events.size === 0) {
+        if (this._events === null || this._events.size === 0) {
             return;
         }
 
         const buf: Packet = Packet.alloc(1);
-        for (const event of this.events) {
+        for (const event of this._events) {
             if (event.type !== ZoneEventType.ENCLOSED) {
                 continue;
             }
@@ -274,6 +287,9 @@ export default class Zone {
     }
 
     private updatedThisTick(obj: Obj, player: Player): boolean {
+        if (this.entityEvents === null) {
+            return false;
+        }
         const events: ZoneEvent[] | undefined = this.entityEvents.get(obj);
         if (typeof events === 'undefined') {
             return false;
@@ -358,11 +374,11 @@ export default class Zone {
      * Same shit as above basically.
      */
     writePartialFollows(player: Player): void {
-        if (this.events.size === 0) {
+        if (this._events === null || this._events.size === 0) {
             return;
         }
         player.write(new UpdateZonePartialFollows(this.x, this.z, player.originX, player.originZ));
-        for (const event of this.events) {
+        for (const event of this._events) {
             if (event.type !== ZoneEventType.FOLLOWS) {
                 continue;
             }
@@ -375,20 +391,24 @@ export default class Zone {
 
     reset(): void {
         this.shared = null;
-        this.events.clear();
-        this.entityEvents.clear();
+        if (this._events !== null) {
+            this._events.clear();
+        }
+        if (this.entityEvents !== null) {
+            this.entityEvents.clear();
+        }
     }
 
     // ---- static locs/objs are added during world init ----
 
     addStaticLoc(loc: Loc): void {
-        this.locs.addTail(loc);
+        (this.locs ?? (this.locs = new LinkList())).addTail(loc);
         this.locsCount++;
         loc.isActive = true;
     }
 
     addStaticObj(obj: Obj): void {
-        this.objs.addTail(obj);
+        (this.objs ?? (this.objs = new LinkList())).addTail(obj);
         this.objsCount++;
         obj.isActive = true;
     }
@@ -399,7 +419,7 @@ export default class Zone {
         this.markDirty();
         const coord: number = CoordGrid.packZoneCoord(loc.x, loc.z);
         if (loc.lifecycle === EntityLifeCycle.DESPAWN) {
-            this.locs.addTail(loc);
+            (this.locs ?? (this.locs = new LinkList())).addTail(loc);
             this.locsCount++;
         }
         loc.revert();
@@ -414,7 +434,7 @@ export default class Zone {
 
         // Move the Loc to the end of the list
         loc.unlink();
-        this.locs.addTail(loc);
+        (this.locs ?? (this.locs = new LinkList())).addTail(loc);
 
         const coord: number = CoordGrid.packZoneCoord(loc.x, loc.z);
         this.queueEvent(loc, new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new LocAddChange(coord, loc.type, loc.shape, loc.angle)));
@@ -427,7 +447,7 @@ export default class Zone {
 
         // If it's a static loc, re-append it to the end of the list
         if (loc.lifecycle === EntityLifeCycle.RESPAWN) {
-            this.locs.addTail(loc);
+            (this.locs ?? (this.locs = new LinkList())).addTail(loc);
         } else {
             this.locsCount--;
         }
@@ -473,7 +493,7 @@ export default class Zone {
                 }
             }
 
-            this.objs.addTail(obj);
+            (this.objs ?? (this.objs = new LinkList())).addTail(obj);
             this.objsCount++;
         }
 
@@ -560,12 +580,12 @@ export default class Zone {
 
     animMap(x: number, z: number, spotanim: number, height: number, delay: number): void {
         this.markDirty();
-        this.events.add(new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new MapAnim(CoordGrid.packZoneCoord(x, z), spotanim, height, delay)));
+        (this._events ?? (this._events = new Set())).add(new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new MapAnim(CoordGrid.packZoneCoord(x, z), spotanim, height, delay)));
     }
 
     mapProjAnim(x: number, z: number, dstX: number, dstZ: number, target: number, spotanim: number, srcHeight: number, dstHeight: number, startDelay: number, endDelay: number, peak: number, arc: number): void {
         this.markDirty();
-        this.events.add(new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new MapProjAnim(x, z, dstX, dstZ, target, spotanim, srcHeight, dstHeight, startDelay, endDelay, peak, arc)));
+        (this._events ?? (this._events = new Set())).add(new ZoneEvent(ZoneEventType.ENCLOSED, -1n, new MapProjAnim(x, z, dstX, dstZ, target, spotanim, srcHeight, dstHeight, startDelay, endDelay, peak, arc)));
     }
 
     // ---- core functions ----
@@ -575,7 +595,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getAllPlayersSafe(reverse: boolean = false): IterableIterator<Player> {
-        if (this.playersCount === 0) {
+        if (this.playersCount === 0 || this.players === null) {
             return EMPTY_ITER;
         }
         return new ValidFilterIterator(this.players.all(reverse));
@@ -586,7 +606,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getAllNpcsSafe(reverse: boolean = false): IterableIterator<Npc> {
-        if (this.npcsCount === 0) {
+        if (this.npcsCount === 0 || this.npcs === null) {
             return EMPTY_ITER;
         }
         return new ValidFilterIterator(this.npcs.all(reverse));
@@ -597,7 +617,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getAllObjsSafe(reverse: boolean = false): IterableIterator<Obj> {
-        if (this.objsCount === 0) {
+        if (this.objsCount === 0 || this.objs === null) {
             return EMPTY_ITER;
         }
         return new ValidFilterIterator(this.objs.all(reverse));
@@ -608,7 +628,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getObjsSafe(coord: number): IterableIterator<Obj> {
-        if (this.objsCount === 0) {
+        if (this.objsCount === 0 || this.objs === null) {
             return EMPTY_ITER;
         }
         return new CoordFilterIterator(this.objs.all(), coord, true);
@@ -620,7 +640,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getObjsUnsafe(coord: number): IterableIterator<Obj> {
-        if (this.objsCount === 0) {
+        if (this.objsCount === 0 || this.objs === null) {
             return EMPTY_ITER;
         }
         return new CoordFilterIterator(this.objs.all(), coord, false);
@@ -632,7 +652,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getAllObjsUnsafe(reverse: boolean = false): IterableIterator<Obj> {
-        if (this.objsCount === 0) {
+        if (this.objsCount === 0 || this.objs === null) {
             return EMPTY_ITER;
         }
         return this.objs.all(reverse);
@@ -643,7 +663,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getAllLocsSafe(reverse: boolean = false): IterableIterator<Loc> {
-        if (this.locsCount === 0) {
+        if (this.locsCount === 0 || this.locs === null) {
             return EMPTY_ITER;
         }
         return new ValidFilterIterator(this.locs.all(reverse));
@@ -654,7 +674,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getLocsSafe(coord: number): IterableIterator<Loc> {
-        if (this.locsCount === 0) {
+        if (this.locsCount === 0 || this.locs === null) {
             return EMPTY_ITER;
         }
         return new CoordFilterIterator(this.locs.all(), coord, true);
@@ -666,7 +686,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getLocsUnsafe(coord: number): IterableIterator<Loc> {
-        if (this.locsCount === 0) {
+        if (this.locsCount === 0 || this.locs === null) {
             return EMPTY_ITER;
         }
         return new CoordFilterIterator(this.locs.all(), coord, false);
@@ -678,7 +698,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getAllLocsUnsafe(reverse: boolean = false): IterableIterator<Loc> {
-        if (this.locsCount === 0) {
+        if (this.locsCount === 0 || this.locs === null) {
             return EMPTY_ITER;
         }
         return this.locs.all(reverse);
@@ -690,7 +710,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getAllNpcsUnsafe(reverse: boolean = false): IterableIterator<Npc> {
-        if (this.npcsCount === 0) {
+        if (this.npcsCount === 0 || this.npcs === null) {
             return EMPTY_ITER;
         }
         return this.npcs.all(reverse);
@@ -702,7 +722,7 @@ export default class Zone {
      * "visible" meaning they are active on the server and available to the client.
      */
     getAllPlayersUnsafe(reverse: boolean = false): IterableIterator<Player> {
-        if (this.playersCount === 0) {
+        if (this.playersCount === 0 || this.players === null) {
             return EMPTY_ITER;
         }
         return this.players.all(reverse);
@@ -712,10 +732,11 @@ export default class Zone {
      * Queue a new zone event for a specified zone entity.
      */
     private queueEvent(entity: NonPathingEntity, event: ZoneEvent): void {
-        this.events.add(event);
-        const exist: ZoneEvent[] | undefined = this.entityEvents.get(entity);
+        (this._events ?? (this._events = new Set())).add(event);
+        const map = this.entityEvents ?? (this.entityEvents = new Map());
+        const exist: ZoneEvent[] | undefined = map.get(entity);
         if (typeof exist === 'undefined') {
-            this.entityEvents.set(entity, [event]);
+            map.set(entity, [event]);
             return;
         }
         exist.push(event);
@@ -729,10 +750,15 @@ export default class Zone {
      * we should remove them, so they do not get sent out to the clients.
      */
     private clearQueuedEvents(entity: NonPathingEntity): void {
+        if (this.entityEvents === null) {
+            return;
+        }
         const exist: ZoneEvent[] | undefined = this.entityEvents.get(entity);
         if (typeof exist !== 'undefined') {
-            for (let index: number = 0; index < exist.length; index++) {
-                this.events.delete(exist[index]);
+            if (this._events !== null) {
+                for (let index: number = 0; index < exist.length; index++) {
+                    this._events.delete(exist[index]);
+                }
             }
             this.entityEvents.delete(entity);
         }

@@ -1,22 +1,39 @@
-import { handleMarket } from './pages/market.js';
 import { register } from 'prom-client';
 import Environment from '#/util/Environment.js';
 import World from '#/engine/World.js';
 import { toSafeName } from '#/util/JString.js';
-import { handleClientPage, handleCacheEndpoints } from './pages/client.js';
-import { handleHiscoresPage, handleHiscoresPlayerPage, handleHiscoresOutfitPage, handleHiscoresBankPage, handleHiscoresRunitePage, handleIronmanStatusApi, handleHiscoresJsonApi } from './pages/hiscores.js';
-import { handleViewerAssets } from './hiscoresServer.js';
-import { handleSpriteRequest } from './sprites/SpriteRenderer.js';
-import { handleScreenshotsListPage, handleScreenshotFilePage } from './pages/screenshots.js';
-import { handleScreenshotUpload, handleExportCollisionApi, handleVersionApi } from './pages/api.js';
-import { handleBugReport } from './pages/bug-report.js';
-import { handleDisclaimerPage, handleMapviewPage, handlePublicFiles } from './pages/static.js';
 import { WebSocketData, handleWebSocketUpgrade, handleGatewayEndpointGet, websocketHandlers } from './websocket.js';
 import { getIp, isTrustedProxy } from './utils.js';
 import { getPlayerPositionsJson } from './worldfeed.js';
 import { getMemoryDiagnostics } from '#/util/MemoryDiagnostics.js';
 import { startWebTransport } from './WebTransport.js';
 import { isTransportRequest, setTransportSecret } from './transportAuth.js';
+
+// Lazy-loaded HTTP page/asset modules so bot/lockstep engines avoid importing
+// cold web UI, hiscores DB, sprite renderer, and market routes at startup.
+let marketMod: Promise<typeof import('./pages/market.js')> | null = null;
+let clientMod: Promise<typeof import('./pages/client.js')> | null = null;
+let hiscoresMod: Promise<typeof import('./pages/hiscores.js')> | null = null;
+let hiscoresServerMod: Promise<typeof import('./hiscoresServer.js')> | null = null;
+let spriteMod: Promise<typeof import('./sprites/SpriteRenderer.js')> | null = null;
+let screenshotsMod: Promise<typeof import('./pages/screenshots.js')> | null = null;
+let apiMod: Promise<typeof import('./pages/api.js')> | null = null;
+let bugReportMod: Promise<typeof import('./pages/bug-report.js')> | null = null;
+let staticMod: Promise<typeof import('./pages/static.js')> | null = null;
+
+const loadMarket = () => (marketMod ??= import('./pages/market.js'));
+const loadClient = () => (clientMod ??= import('./pages/client.js'));
+const loadHiscores = () => (hiscoresMod ??= import('./pages/hiscores.js'));
+const loadHiscoresServer = () => (hiscoresServerMod ??= import('./hiscoresServer.js'));
+const loadSprite = () => (spriteMod ??= import('./sprites/SpriteRenderer.js'));
+const loadScreenshots = () => (screenshotsMod ??= import('./pages/screenshots.js'));
+const loadApi = () => (apiMod ??= import('./pages/api.js'));
+const loadBugReport = () => (bugReportMod ??= import('./pages/bug-report.js'));
+const loadStatic = () => (staticMod ??= import('./pages/static.js'));
+
+const CLIENT_OR_CACHE_PATH = /^\/(?:$|bot\/?$|vanilla\/?$|rs2\.cgi$|worldmap\.jag$|crc|title|config|interface|media|versionlist|textures|wordenc|sounds|ondemand\.zip|build)/;
+const HISCORES_OR_IRONMAN_PATH = /^\/(?:api\/)?(?:hi(?:gh)?scores|ironman)(?:\/|$)/;
+const VIEWER_ASSET_PATH = /^\/(?:viewer\/|crc|ondemand\.zip|title|config|interface|media|versionlist|textures|wordenc|sounds)/;
 
 export type { WebSocketData };
 
@@ -113,11 +130,15 @@ async function handleRequest(req: Request, server: Bun.Server, url: URL): Promis
             if (gatewayResponse) return gatewayResponse;
 
             // SDK bug report index (GET) / submission (POST), no auth
-            const bugReportResponse = await handleBugReport(req, url);
-            if (bugReportResponse) return bugReportResponse;
+            if (url.pathname === '/bug-report' || url.pathname === '/bug-report/') {
+                const bugReportResponse = await (await loadBugReport()).handleBugReport(req, url);
+                if (bugReportResponse) return bugReportResponse;
+            }
 
-            const marketResponse = handleMarket(req, url);
-            if (marketResponse) return marketResponse;
+            if (url.pathname === '/market' || url.pathname === '/market/' || url.pathname === '/api/market' || url.pathname.startsWith('/api/market/')) {
+                const marketResponse = (await loadMarket()).handleMarket(req, url);
+                if (marketResponse) return marketResponse;
+            }
 
             // Engine status endpoint
             if (url.pathname === '/engine-status' || url.pathname === '/engine-status/') {
@@ -288,70 +309,95 @@ async function handleRequest(req: Request, server: Bun.Server, url: URL): Promis
                 }
             }
 
-            // Client pages (/, /bot, /rs2.cgi)
-            const clientResponse = await handleClientPage(url);
-            if (clientResponse) return clientResponse;
+            // Client pages (/, /bot, /rs2.cgi) and cache endpoints
+            if (CLIENT_OR_CACHE_PATH.test(url.pathname)) {
+                const { handleClientPage, handleCacheEndpoints } = await loadClient();
+                const clientResponse = await handleClientPage(url);
+                if (clientResponse) return clientResponse;
 
-            // Cache endpoints
-            const cacheResponse = handleCacheEndpoints(url);
-            if (cacheResponse) return cacheResponse;
+                const cacheResponse = handleCacheEndpoints(url);
+                if (cacheResponse) return cacheResponse;
+            }
 
-            // Disclaimer page
-            const disclaimerResponse = handleDisclaimerPage(url);
-            if (disclaimerResponse) return disclaimerResponse;
+            // Disclaimer and map viewer pages
+            if (url.pathname === '/disclaimer' || url.pathname === '/disclaimer/' || url.pathname === '/mapview' || url.pathname === '/mapview/') {
+                const { handleDisclaimerPage, handleMapviewPage } = await loadStatic();
+                const disclaimerResponse = handleDisclaimerPage(url);
+                if (disclaimerResponse) return disclaimerResponse;
 
-            // Map viewer page
-            const mapviewResponse = handleMapviewPage(url);
-            if (mapviewResponse) return mapviewResponse;
+                const mapviewResponse = handleMapviewPage(url);
+                if (mapviewResponse) return mapviewResponse;
+            }
 
             // API endpoints
-            const screenshotUploadResponse = await handleScreenshotUpload(req, url);
-            if (screenshotUploadResponse) return screenshotUploadResponse;
+            if (url.pathname === '/api/screenshot' || url.pathname === '/api/exportCollision' || url.pathname === '/api/version') {
+                const { handleScreenshotUpload, handleExportCollisionApi, handleVersionApi } = await loadApi();
+                const screenshotUploadResponse = await handleScreenshotUpload(req, url);
+                if (screenshotUploadResponse) return screenshotUploadResponse;
 
-            const exportCollisionResponse = handleExportCollisionApi(req, url);
-            if (exportCollisionResponse) return exportCollisionResponse;
+                const exportCollisionResponse = handleExportCollisionApi(req, url);
+                if (exportCollisionResponse) return exportCollisionResponse;
 
-            const versionResponse = handleVersionApi(url);
-            if (versionResponse) return versionResponse;
+                const versionResponse = handleVersionApi(url);
+                if (versionResponse) return versionResponse;
+            }
 
-            const ironmanStatusResponse = await handleIronmanStatusApi(url, username => World.getPlayerByUsername(username) ?? null);
-            if (ironmanStatusResponse) return ironmanStatusResponse;
+            if (HISCORES_OR_IRONMAN_PATH.test(url.pathname)) {
+                const {
+                    handleIronmanStatusApi,
+                    handleHiscoresJsonApi,
+                    handleHiscoresPage,
+                    handleHiscoresPlayerPage,
+                    handleHiscoresOutfitPage,
+                    handleHiscoresBankPage,
+                    handleHiscoresRunitePage
+                } = await loadHiscores();
+                const ironmanStatusResponse = await handleIronmanStatusApi(url, username => World.getPlayerByUsername(username) ?? null);
+                if (ironmanStatusResponse) return ironmanStatusResponse;
 
-            const hiscoresJsonResponse = await handleHiscoresJsonApi(url);
-            if (hiscoresJsonResponse) return hiscoresJsonResponse;
+                const hiscoresJsonResponse = await handleHiscoresJsonApi(url);
+                if (hiscoresJsonResponse) return hiscoresJsonResponse;
 
-            // Hiscores
-            const hiscoresResponse = await handleHiscoresPage(url);
-            if (hiscoresResponse) return hiscoresResponse;
+                // Hiscores
+                const hiscoresResponse = await handleHiscoresPage(url);
+                if (hiscoresResponse) return hiscoresResponse;
 
-            const hiscoresPlayerResponse = await handleHiscoresPlayerPage(url);
-            if (hiscoresPlayerResponse) return hiscoresPlayerResponse;
+                const hiscoresPlayerResponse = await handleHiscoresPlayerPage(url);
+                if (hiscoresPlayerResponse) return hiscoresPlayerResponse;
 
-            const hiscoresOutfitResponse = await handleHiscoresOutfitPage(url);
-            if (hiscoresOutfitResponse) return hiscoresOutfitResponse;
+                const hiscoresOutfitResponse = await handleHiscoresOutfitPage(url);
+                if (hiscoresOutfitResponse) return hiscoresOutfitResponse;
 
-            const hiscoresBankResponse = await handleHiscoresBankPage(url);
-            if (hiscoresBankResponse) return hiscoresBankResponse;
+                const hiscoresBankResponse = await handleHiscoresBankPage(url);
+                if (hiscoresBankResponse) return hiscoresBankResponse;
 
-            const hiscoresRuniteResponse = await handleHiscoresRunitePage(url);
-            if (hiscoresRuniteResponse) return hiscoresRuniteResponse;
+                const hiscoresRuniteResponse = await handleHiscoresRunitePage(url);
+                if (hiscoresRuniteResponse) return hiscoresRuniteResponse;
+            }
 
-            const spriteResponse = await handleSpriteRequest(url);
-            if (spriteResponse) return spriteResponse;
+            if (url.pathname.startsWith('/sprite/')) {
+                const spriteResponse = await (await loadSprite()).handleSpriteRequest(url);
+                if (spriteResponse) return spriteResponse;
+            }
 
             // Viewer assets (cache data, JS, WASM for item icon rendering)
-            const viewerResponse = handleViewerAssets(url);
-            if (viewerResponse) return viewerResponse;
+            if (VIEWER_ASSET_PATH.test(url.pathname)) {
+                const viewerResponse = (await loadHiscoresServer()).handleViewerAssets(url);
+                if (viewerResponse) return viewerResponse;
+            }
 
             // Screenshots
-            const screenshotsListResponse = handleScreenshotsListPage(url);
-            if (screenshotsListResponse) return screenshotsListResponse;
+            if (url.pathname === '/screenshots' || url.pathname.startsWith('/screenshots/')) {
+                const { handleScreenshotsListPage, handleScreenshotFilePage } = await loadScreenshots();
+                const screenshotsListResponse = handleScreenshotsListPage(url);
+                if (screenshotsListResponse) return screenshotsListResponse;
 
-            const screenshotFileResponse = handleScreenshotFilePage(url);
-            if (screenshotFileResponse) return screenshotFileResponse;
+                const screenshotFileResponse = handleScreenshotFilePage(url);
+                if (screenshotFileResponse) return screenshotFileResponse;
+            }
 
             // Public static files
-            const publicFilesResponse = handlePublicFiles(url);
+            const publicFilesResponse = (await loadStatic()).handlePublicFiles(url);
             if (publicFilesResponse) return publicFilesResponse;
 
             // 404
