@@ -54,6 +54,19 @@ const PASSAGE_LOC_RE = /door|gate|fence|barrier|pen\b/i;
 export class ActionHelpers {
     constructor(private sdk: BotSDK) {}
 
+    private isPassage(loc: NearbyLoc, opportunistic = false): boolean {
+        if (PASSAGE_LOC_RE.test(loc.name)) return true;
+        // quest_troll.rs2 opens both pairs on the return route. Leave the approach
+        // to the quest script, since entering the arena can start the Dad encounter.
+        if (loc.name !== 'Arena Exit' && loc.name !== 'Arena Entrance') return false;
+        if (opportunistic && !(loc.distance <= 1)) return false;
+        const player = this.sdk.getState()?.player;
+        if (!player || player.level !== loc.level) return false;
+        return loc.name === 'Arena Exit'
+            ? (loc.id === 3785 || loc.id === 3786) && player.worldZ >= loc.z
+            : (loc.id === 3782 || loc.id === 3783) && player.worldX >= loc.x;
+    }
+
     /**
      * The first message published since a getMessageTick() cursor that contains
      * one of `phrases` (lowercase), or null. Refusals are the reason a combat
@@ -159,7 +172,7 @@ export class ActionHelpers {
         // Only treat passage locs (doors, gates, fences, barriers, pens) as blocking doors,
         // ignoring furniture such as drawers, chests, and cupboards with an "Open" option.
         const openables = this.sdk.getNearbyLocs()
-            .filter(l => PASSAGE_LOC_RE.test(l.name))
+            .filter(l => this.isPassage(l, true))
             .filter(l => l.reachable !== false)
             .filter(l => l.optionsWithIndex.some(o => /^open$/i.test(o.text)))
             .filter(l => l.distance <= maxDistance)
@@ -442,7 +455,7 @@ export class ActionHelpers {
         const locs = this.sdk.getNearbyLocs();
         let door = locs.find(l => l.x === doorX && l.z === doorZ);
         if (!door) return 'not_found';
-        if (door.name && !PASSAGE_LOC_RE.test(door.name)) return 'not_found';
+        if (door.name && !this.isPassage(door)) return 'not_found';
 
         let openOpt = door.optionsWithIndex.find(o => /^open$/i.test(o.text));
         if (!openOpt) return 'already_open'; // Already open (has Close option instead)
@@ -499,7 +512,7 @@ export class ActionHelpers {
         const adjacent = await this.walkAdjacentTo(doorX, doorZ);
         if (door.reachable === false) {
             const fresh = this.sdk.getNearbyLocs().find(l => l.x === doorX && l.z === doorZ);
-            if (!fresh || (fresh.name && !PASSAGE_LOC_RE.test(fresh.name))) return 'not_found';
+            if (!fresh || (fresh.name && !this.isPassage(fresh))) return 'not_found';
             const freshOpenOpt = fresh.optionsWithIndex.find(o => /^open$/i.test(o.text));
             if (!freshOpenOpt) return 'already_open';
             if (!adjacent || fresh.reachable === false) return 'cant_reach';
