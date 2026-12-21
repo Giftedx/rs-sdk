@@ -9,13 +9,13 @@ export default class IdkType extends ConfigType {
     private static configNames: Map<string, number> = new Map();
     private static configs: IdkType[] = [];
 
-    static load(dir: string) {
+    static load(dir: string, configJag?: Jagfile) {
         if (!fs.existsSync(`${dir}/server/idk.dat`)) {
             return;
         }
 
         const server = Packet.load(`${dir}/server/idk.dat`);
-        const jag = Jagfile.load(`${dir}/client/config`);
+        const jag = configJag ?? Jagfile.load(`${dir}/client/config`);
         this.parse(server, jag);
     }
 

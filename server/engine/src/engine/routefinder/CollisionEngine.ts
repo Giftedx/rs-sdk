@@ -345,6 +345,10 @@ export default class CollisionEngine {
         this.allocateIfAbsentByIndex(((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22));
     }
 
+    allocateAndGetZone(x: number, z: number, y: number): Uint32Array {
+        return this.allocateIfAbsentByIndex(((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22));
+    }
+
     deallocateIfPresent(x: number, z: number, y: number): void {
         const idx = ((x >> 3) & 0x7ff) | (((z >> 3) & 0x7ff) << 11) | ((y & 0x3) << 22);
         if (this.dirtyBits !== null) {

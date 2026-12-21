@@ -15,12 +15,12 @@ export default class NpcType extends ConfigType {
     static configNames = new Map();
     static configs: NpcType[] = [];
 
-    static load(dir: string) {
+    static load(dir: string, configJag?: Jagfile) {
         if (!fs.existsSync(`${dir}/server/npc.dat`)) {
             return;
         }
         const server = Packet.load(`${dir}/server/npc.dat`);
-        const jag = Jagfile.load(`${dir}/client/config`);
+        const jag = configJag ?? Jagfile.load(`${dir}/client/config`);
         this.parse(server, jag);
     }
 

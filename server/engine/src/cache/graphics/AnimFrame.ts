@@ -6,6 +6,7 @@ import { printFatalError } from '#/util/Logger.js';
 export default class AnimFrame {
     static instances: AnimFrame[] = [];
     static order: number[] = [];
+    static delays: number[] = [];
 
     delay: number = 0;
     base: number = 0;
@@ -14,6 +15,37 @@ export default class AnimFrame {
     x: Int32Array = new Int32Array();
     y: Int32Array = new Int32Array();
     z: Int32Array = new Int32Array();
+
+    /**
+     * Fast server-only loader extracting only frame delays (the sole field used by SeqType)
+     * without decoding 3D skeletal AnimBase/tran1/tran2 transforms.
+     */
+    static loadDelays(): void {
+        const count = OnDemand.cache.count(2);
+        if (!count) {
+            printFatalError('Cache not packed');
+        }
+
+        const delays = AnimFrame.delays;
+        for (let i = 0; i < count; i++) {
+            const src = OnDemand.cache.read(2, i, true);
+            if (!src || src.length < 8) {
+                continue;
+            }
+            const len = src.length;
+            const headLen = (src[len - 8] << 8) | src[len - 7];
+            const tran1Len = (src[len - 6] << 8) | src[len - 5];
+            const tran2Len = (src[len - 4] << 8) | src[len - 3];
+            let delPos = headLen + 2 + tran1Len + tran2Len;
+            const total = (src[0] << 8) | src[1];
+            let headPos = 2;
+            for (let j = 0; j < total; j++) {
+                const id = (src[headPos] << 8) | src[headPos + 1];
+                headPos += 3; // id (2) + groupCount (1)
+                delays[id] = src[delPos++];
+            }
+        }
+    }
 
     static load() {
         const count = OnDemand.cache.count(2);

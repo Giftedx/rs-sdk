@@ -207,77 +207,144 @@ export default class GameMap {
     }
 
     private loadNpcs(packet: Packet, mapsquareX: number, mapsquareZ: number): void {
-        while (packet.available > 0) {
-            const { x, z, level } = this.unpackCoord(packet.g2());
+        const data = packet.data;
+        const len = data.length;
+        let pos = packet.pos;
+        const members = this.members;
+        const geDisabled = !Environment.GE_ENABLED;
+        const geTellerId = geDisabled ? NpcType.getId('grand_exchange_teller') : -1;
+        const templates = this.staticNpcTemplates;
+        while (pos < len) {
+            const packed = (data[pos] << 8) | data[pos + 1];
+            const z = packed & 0x3f;
+            const x = (packed >> 6) & 0x3f;
+            const level = (packed >> 12) & 0x3;
             const absoluteX: number = mapsquareX + x;
             const absoluteZ: number = mapsquareZ + z;
-            const count: number = packet.g1();
+            const count: number = data[pos + 2];
+            pos += 3;
+            const f2pAllowed = members || this.isFreeToPlay(absoluteX, absoluteZ);
             for (let index: number = 0; index < count; index++) {
-                const id: number = packet.g2();
-                if (!this.members && !this.isFreeToPlay(absoluteX, absoluteZ)) {
+                const id: number = (data[pos] << 8) | data[pos + 1];
+                pos += 2;
+                if (!f2pAllowed) {
                     continue;
                 }
-                if (!Environment.GE_ENABLED && id === NpcType.getId('grand_exchange_teller')) continue;
+                if (geDisabled && id === geTellerId) continue;
                 const npcType: NpcType = NpcType.get(id);
                 if (!npcType) {
                     printFatalError(`Invalid npc type ${id} in map m${mapsquareX >> 6}_${mapsquareZ >> 6}.jm2`);
                     continue;
                 }
-                if ((npcType.members && this.members) || !npcType.members) {
+                if (members || !npcType.members) {
                     const size: number = npcType.size;
-                    if (this.staticNpcTemplates !== null) {
-                        this.staticNpcTemplates.push({ level, x: absoluteX, z: absoluteZ, size, id: npcType.id, blockwalk: npcType.blockwalk });
+                    if (templates !== null) {
+                        templates.push({ level, x: absoluteX, z: absoluteZ, size, id: npcType.id, blockwalk: npcType.blockwalk });
                     }
                     const npc: Npc = new Npc(level, absoluteX, absoluteZ, size, size, EntityLifeCycle.RESPAWN, World.getNextNid(), npcType.id, npcType.blockwalk);
                     World.addNpc(npc, -1);
                 }
             }
         }
+        packet.pos = pos;
     }
 
     private loadObjs(packet: Packet, mapsquareX: number, mapsquareZ: number): void {
-        while (packet.available > 0) {
-            const { x, z, level } = this.unpackCoord(packet.g2());
+        const data = packet.data;
+        const len = data.length;
+        let pos = packet.pos;
+        const members = this.members;
+        while (pos < len) {
+            const packed = (data[pos] << 8) | data[pos + 1];
+            const z = packed & 0x3f;
+            const x = (packed >> 6) & 0x3f;
+            const level = (packed >> 12) & 0x3;
             const absoluteX: number = mapsquareX + x;
             const absoluteZ: number = mapsquareZ + z;
-            const count: number = packet.g1();
+            const count: number = data[pos + 2];
+            pos += 3;
+            const f2pAllowed = members || this.isFreeToPlay(absoluteX, absoluteZ);
             for (let index: number = 0; index < count; index++) {
-                const id: number = packet.g2();
-                const count: number = packet.g1();
-                if (!this.members && !this.isFreeToPlay(absoluteX, absoluteZ)) {
+                const id: number = (data[pos] << 8) | data[pos + 1];
+                const stack: number = data[pos + 2];
+                pos += 3;
+                if (!f2pAllowed) {
                     continue;
                 }
                 const objType: ObjType = ObjType.get(id);
-                if ((objType.members && this.members) || !objType.members) {
-                    const obj: Obj = new Obj(level, absoluteX, absoluteZ, EntityLifeCycle.RESPAWN, objType.id, count);
+                if (members || !objType.members) {
+                    const obj: Obj = new Obj(level, absoluteX, absoluteZ, EntityLifeCycle.RESPAWN, objType.id, stack);
                     this.getZone(obj.x, obj.z, obj.level).addStaticObj(obj);
                 }
             }
         }
+        packet.pos = pos;
     }
 
     private loadGround(lands: Int8Array, packet: Packet, mapsquareX: number, mapsquareZ: number): void {
-        for (let level: number = 0; level < GameMap.Y; level++) {
-            for (let x: number = 0; x < GameMap.X; x++) {
-                for (let z: number = 0; z < GameMap.Z; z++) {
-                    while (true) {
-                        const opcode: number = packet.g1();
-                        if (opcode === 0) {
-                            break;
-                        } else if (opcode === 1) {
-                            packet.pos++;
-                            break;
-                        }
+        const data = packet.data;
+        let pos = packet.pos;
+        for (let idx = 0; idx < GameMap.MAPSQUARE; idx++) {
+            while (true) {
+                const opcode: number = data[pos++];
+                if (opcode === 0) {
+                    break;
+                } else if (opcode === 1) {
+                    pos++;
+                    break;
+                }
 
-                        if (opcode <= 49) {
-                            packet.pos++;
-                        } else if (opcode <= 81) {
-                            lands[this.packCoord(x, z, level)] = opcode - 49;
+                if (opcode <= 49) {
+                    pos++;
+                } else if (opcode <= 81) {
+                    lands[idx] = opcode - 49;
+                }
+            }
+        }
+        packet.pos = pos;
+
+        if (this.members) {
+            const cf = rsmod.collisionFlags;
+            const planeZones: Uint32Array[] = new Array(64);
+            for (let level: number = 0; level < GameMap.Y; level++) {
+                for (let zx = 0; zx < 8; zx++) {
+                    const ax = mapsquareX + (zx << 3);
+                    for (let zz = 0; zz < 8; zz++) {
+                        planeZones[zx | (zz << 3)] = cf.allocateAndGetZone(ax, mapsquareZ + (zz << 3), level);
+                    }
+                }
+                const levelBase = level << 12;
+                for (let x: number = 0; x < GameMap.X; x++) {
+                    const absoluteX: number = x + mapsquareX;
+                    const xBase = levelBase | (x << 6);
+                    const b1Base = 0x1000 | (x << 6);
+                    const zx = x >> 3;
+                    const lx = x & 7;
+                    for (let z: number = 0; z < GameMap.Z; z++) {
+                        const land: number = lands[xBase | z];
+                        if ((land & (GameMap.REMOVE_ROOFS | GameMap.BLOCK_MAP_SQUARE)) === 0) {
+                            continue;
+                        }
+                        const zone = planeZones[zx | ((z >> 3) << 3)];
+                        const tile = lx | ((z & 7) << 3);
+                        if ((land & GameMap.REMOVE_ROOFS) !== GameMap.OPEN) {
+                            zone[tile] = (zone[tile] | CollisionFlag.ROOF) >>> 0;
+                        }
+                        if ((land & GameMap.BLOCK_MAP_SQUARE) !== GameMap.BLOCK_MAP_SQUARE) {
+                            continue;
+                        }
+                        const bridged: boolean = (lands[b1Base | z] & GameMap.LINK_BELOW) === GameMap.LINK_BELOW;
+                        if (!bridged) {
+                            zone[tile] = (zone[tile] | CollisionFlag.FLOOR) >>> 0;
+                        } else if (level > 0) {
+                            cf.add(absoluteX, z + mapsquareZ, level - 1, CollisionFlag.FLOOR);
                         }
                     }
                 }
             }
+            return;
         }
+
         for (let level: number = 0; level < GameMap.Y; level++) {
             for (let x: number = 0; x < GameMap.X; x++) {
                 const absoluteX: number = x + mapsquareX;
@@ -285,7 +352,7 @@ export default class GameMap {
                 for (let z: number = 0; z < GameMap.Z; z++) {
                     const absoluteZ: number = z + mapsquareZ;
 
-                    if (!this.members && !this.isFreeToPlay(absoluteX, absoluteZ) && !this.bordersFreeToPlay(absoluteX, absoluteZ)) {
+                    if (!this.isFreeToPlay(absoluteX, absoluteZ) && !this.bordersFreeToPlay(absoluteX, absoluteZ)) {
                         continue;
                     }
 
@@ -317,67 +384,94 @@ export default class GameMap {
     }
 
     private loadLocations(lands: Int8Array, packet: Packet, mapsquareX: number, mapsquareZ: number): void {
+        const data = packet.data;
+        let pos = packet.pos;
+        const members = this.members;
+        const geDisabled = !Environment.GE_ENABLED;
+        const geBoothId = geDisabled ? LocType.getId('grand_exchange_booth') : -1;
+        const bankTableId = geDisabled ? LocType.getId('banktable') : -1;
+
         let locId: number = -1;
-        let locIdOffset: number = packet.gsmarts();
+        let b0 = data[pos];
+        let locIdOffset: number = b0 < 0x80 ? data[pos++] : (((data[pos++] << 8) | data[pos++]) - 0x8000);
         while (locIdOffset !== 0) {
             locId += locIdOffset;
+            const type: LocType = LocType.get(locId);
+            const isGeBooth = geDisabled && locId === geBoothId;
 
             let coord: number = 0;
-            let coordOffset: number = packet.gsmarts();
+            b0 = data[pos];
+            let coordOffset: number = b0 < 0x80 ? data[pos++] : (((data[pos++] << 8) | data[pos++]) - 0x8000);
 
-            while (coordOffset !== 0) {
-                const { x, z, level } = this.unpackCoord((coord += coordOffset - 1));
-
-                const info: number = packet.g1();
-                coordOffset = packet.gsmarts();
-
-                const absoluteX: number = x + mapsquareX;
-                const absoluteZ: number = z + mapsquareZ;
-
-                if (!this.members && !this.isFreeToPlay(absoluteX, absoluteZ) && !this.bordersFreeToPlay(absoluteX, absoluteZ)) {
-                    continue;
+            if (type && !type.blockwalk && !type.active && !isGeBooth) {
+                while (coordOffset !== 0) {
+                    pos++; // info
+                    b0 = data[pos];
+                    coordOffset = b0 < 0x80 ? data[pos++] : (((data[pos++] << 8) | data[pos++]) - 0x8000);
                 }
+            } else {
+                const width: number = type ? type.width : 0;
+                const length: number = type ? type.length : 0;
+                const blockwalk = type ? type.blockwalk : false;
+                const blockrange = type ? type.blockrange : false;
+                const active = type ? type.active : 0;
 
-                const bridged: boolean = (level === 1 ? lands[coord] & GameMap.LINK_BELOW : lands[this.packCoord(x, z, 1)] & GameMap.LINK_BELOW) === GameMap.LINK_BELOW;
-                const actualLevel: number = bridged ? level - 1 : level;
-                if (actualLevel < 0) {
-                    continue;
-                }
+                while (coordOffset !== 0) {
+                    coord += coordOffset - 1;
+                    const info: number = data[pos++];
+                    b0 = data[pos];
+                    coordOffset = b0 < 0x80 ? data[pos++] : (((data[pos++] << 8) | data[pos++]) - 0x8000);
 
-                const type: LocType = LocType.get(locId);
-                if (!type) {
-                    printFatalError(`Invalid loc type ${locId} in map m${mapsquareX >> 6}_${mapsquareZ >> 6}.jm2`);
-                    continue;
-                }
+                    const z = coord & 0x3f;
+                    const x = (coord >> 6) & 0x3f;
+                    const level = (coord >> 12) & 0x3;
+                    const absoluteX: number = x + mapsquareX;
+                    const absoluteZ: number = z + mapsquareZ;
 
-                const width: number = type.width;
-                const length: number = type.length;
-                const shape: number = info >> 2;
-                const angle: number = info & 0x3;
-
-                if (!Environment.GE_ENABLED && locId === LocType.getId('grand_exchange_booth')) {
-                    // Restore the original bank table, including its collision, when GE
-                    // is disabled. Changed static locs also update the client's packed map.
-                    const zone = this.getZone(absoluteX, absoluteZ, actualLevel);
-                    const loc = new Loc(actualLevel, absoluteX, absoluteZ, width, length, EntityLifeCycle.RESPAWN, locId, shape, angle);
-                    zone.addStaticLoc(loc);
-                    loc.change(LocType.getId('banktable'), shape, angle);
-                    if (type.blockwalk) {
-                        changeLocCollision(shape, angle, type.blockrange, length, width, type.active, absoluteX, absoluteZ, actualLevel, true);
+                    if (!members && !this.isFreeToPlay(absoluteX, absoluteZ) && !this.bordersFreeToPlay(absoluteX, absoluteZ)) {
+                        continue;
                     }
-                    continue;
-                }
 
-                if (type.blockwalk) {
-                    changeLocCollision(shape, angle, type.blockrange, length, width, type.active, absoluteX, absoluteZ, actualLevel, true);
-                }
+                    const bridged: boolean = (lands[(coord & 0xfff) | 0x1000] & GameMap.LINK_BELOW) === GameMap.LINK_BELOW;
+                    const actualLevel: number = bridged ? level - 1 : level;
+                    if (actualLevel < 0) {
+                        continue;
+                    }
 
-                if (type.active) {
-                    this.getZone(absoluteX, absoluteZ, actualLevel).addStaticLoc(new Loc(actualLevel, absoluteX, absoluteZ, width, length, EntityLifeCycle.RESPAWN, locId, shape, angle));
+                    if (!type) {
+                        printFatalError(`Invalid loc type ${locId} in map m${mapsquareX >> 6}_${mapsquareZ >> 6}.jm2`);
+                        continue;
+                    }
+
+                    const shape: number = info >> 2;
+                    const angle: number = info & 0x3;
+
+                    if (isGeBooth) {
+                        // Restore the original bank table, including its collision, when GE
+                        // is disabled. Changed static locs also update the client's packed map.
+                        const zone = this.getZone(absoluteX, absoluteZ, actualLevel);
+                        const loc = new Loc(actualLevel, absoluteX, absoluteZ, width, length, EntityLifeCycle.RESPAWN, locId, shape, angle);
+                        zone.addStaticLoc(loc);
+                        loc.change(bankTableId, shape, angle);
+                        if (blockwalk) {
+                            changeLocCollision(shape, angle, blockrange, length, width, active, absoluteX, absoluteZ, actualLevel, true);
+                        }
+                        continue;
+                    }
+
+                    if (blockwalk) {
+                        changeLocCollision(shape, angle, blockrange, length, width, active, absoluteX, absoluteZ, actualLevel, true);
+                    }
+
+                    if (active) {
+                        this.getZone(absoluteX, absoluteZ, actualLevel).addStaticLoc(new Loc(actualLevel, absoluteX, absoluteZ, width, length, EntityLifeCycle.RESPAWN, locId, shape, angle));
+                    }
                 }
             }
-            locIdOffset = packet.gsmarts();
+            b0 = data[pos];
+            locIdOffset = b0 < 0x80 ? data[pos++] : (((data[pos++] << 8) | data[pos++]) - 0x8000);
         }
+        packet.pos = pos;
     }
 
     private loadCsvMap(map: Set<number>, csv: string[]): void {

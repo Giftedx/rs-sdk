@@ -8,13 +8,13 @@ export default class SpotanimType extends ConfigType {
     private static configNames = new Map();
     private static configs: SpotanimType[] = [];
 
-    static load(dir: string) {
+    static load(dir: string, configJag?: Jagfile) {
         if (!fs.existsSync(`${dir}/server/spotanim.dat`)) {
             return;
         }
 
         const server = Packet.load(`${dir}/server/spotanim.dat`);
-        const jag = Jagfile.load(`${dir}/client/config`);
+        const jag = configJag ?? Jagfile.load(`${dir}/client/config`);
         this.parse(server, jag);
     }
 

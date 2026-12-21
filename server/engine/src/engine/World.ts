@@ -36,6 +36,7 @@ import VarNpcType from '#/cache/config/VarNpcType.js';
 import VarPlayerType from '#/cache/config/VarPlayerType.js';
 import VarSharedType from '#/cache/config/VarSharedType.js';
 import { CrcBuffer32, makeCrcs } from '#/cache/CrcTable.js';
+import Jagfile from '#/io/Jagfile.js';
 import WordEnc from '#/cache/wordenc/WordEnc.js';
 import { BlockWalk } from '#/engine/entity/BlockWalk.js';
 import { mergeObjOrigin, ObjOrigin } from '#/engine/entity/Ironman.js';
@@ -722,15 +723,16 @@ class World {
     reload(clearInvs: boolean = true): void {
         OnDemand.reloadCache();
 
-        VarPlayerType.load('data/pack');
-        VarBitType.load('data/pack');
+        const configJag = fs.existsSync('data/pack/client/config') ? Jagfile.load('data/pack/client/config') : undefined;
+        VarPlayerType.load('data/pack', configJag);
+        VarBitType.load('data/pack', configJag);
         ParamType.load('data/pack');
-        ObjType.load('data/pack');
-        LocType.load('data/pack');
-        NpcType.load('data/pack');
-        IdkType.load('data/pack');
-        SeqType.load('data/pack');
-        SpotanimType.load('data/pack');
+        ObjType.load('data/pack', configJag);
+        LocType.load('data/pack', configJag);
+        NpcType.load('data/pack', configJag);
+        IdkType.load('data/pack', configJag);
+        SeqType.load('data/pack', configJag);
+        SpotanimType.load('data/pack', configJag);
         CategoryType.load('data/pack');
         EnumType.load('data/pack');
         StructType.load('data/pack');
