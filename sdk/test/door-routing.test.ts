@@ -13,14 +13,14 @@ function makeLoc(overrides: Partial<NearbyLoc> & Pick<NearbyLoc, 'id' | 'name' |
     };
 }
 
-function makeHelpers(locs: NearbyLoc[]) {
+function makeHelpers(locs: NearbyLoc[], player = { worldX: 3200, worldZ: 3200, level: 0 }) {
     const calls: string[] = [];
     let currentLocs = locs;
     const sdk: any = {
         getNearbyLocs: () => currentLocs,
         getState: () => ({
             tick: 1,
-            player: { worldX: 3200, worldZ: 3200, level: 0 },
+            player,
             nearbyLocs: currentLocs,
             gameMessages: [],
         }),
@@ -48,6 +48,48 @@ function makeHelpers(locs: NearbyLoc[]) {
 }
 
 describe('door routing helpers', () => {
+    for (const [id, name, x, z] of [
+        [3785, 'Arena Exit', 2916, 3629], [3786, 'Arena Exit', 2917, 3629],
+        [3782, 'Arena Entrance', 2897, 3618], [3783, 'Arena Entrance', 2897, 3619],
+    ] as const) {
+        test(`the return route opens ${name} ${id} once from the mountain side`, async () => {
+            const door = makeLoc({ id, name, x, z, distance: 0 });
+            const player = { worldX: x, worldZ: z, level: 0 };
+            const direct = makeHelpers([door], player);
+            expect(await direct.helpers.openDoorAt(x, z)).toBe('opened');
+            expect(direct.calls).toEqual([`interact:${x},${z},${id},1`]);
+            const fallback = makeHelpers([door], player);
+            expect(await fallback.helpers.tryOpenBlockingDoor()).toBe(true);
+            expect(fallback.calls).toEqual(direct.calls);
+        });
+
+        test(`opportunistic routing cannot start the Dad encounter via ${id}`, async () => {
+            const door = makeLoc({ id, name, x, z, distance: 1 });
+            const h = makeHelpers([door], { worldX: x - 1, worldZ: z - 1, level: 0 });
+            expect(await h.helpers.tryOpenBlockingDoor()).toBe(false);
+            expect(await h.helpers.openDoorAt(x, z)).toBe('not_found');
+            expect(h.calls).toEqual([]);
+        });
+    }
+
+    test('a distant arena door requires a planned crossing', async () => {
+        const door = makeLoc({ id: 3786, name: 'Arena Exit', x: 2917, z: 3629, distance: 4 });
+        const h = makeHelpers([door], { worldX: 2916, worldZ: 3633, level: 0 });
+        expect(await h.helpers.tryOpenBlockingDoor()).toBe(false);
+        expect(h.calls).toEqual([]);
+        expect(await h.helpers.openDoorAt(2917, 3629)).toBe('opened');
+        expect(h.calls).toEqual(['interact:2917,3629,3786,1']);
+    });
+
+    test('a stale plane or unrelated arena object does not trigger a door click', async () => {
+        const exit = makeLoc({ id: 3786, name: 'Arena Exit', x: 2917, z: 3629 });
+        const h = makeHelpers([{ ...exit, level: 1 }, { ...exit, id: 99, x: 2916 }],
+            { worldX: 2917, worldZ: 3629, level: 0 });
+        expect(await h.helpers.tryOpenBlockingDoor()).toBe(false);
+        expect(await h.helpers.openDoorAt(2917, 3629)).toBe('not_found');
+        expect(h.calls).toEqual([]);
+    });
+
     test('tryOpenBlockingDoor ignores furniture and unreachable doors', async () => {
         const drawer = makeLoc({ id: 1, name: 'Drawers', x: 3201, z: 3200, distance: 1 });
         const chest = makeLoc({ id: 2, name: 'Chest', x: 3200, z: 3201, distance: 1 });
