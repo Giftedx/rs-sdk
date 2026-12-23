@@ -57,7 +57,7 @@ import SynthSound from '#/network/game/server/model/SynthSound.js';
 import TutFlash from '#/network/game/server/model/TutFlash.js';
 import ColorConversion from '#/util/ColorConversion.js';
 import Environment from '#/util/Environment.js';
-import JavaRandom from '#/util/JavaRandom.js';
+import { scriptRandom } from '#/util/SecureRandom.js';
 
 const DONE_PLAYER: IteratorResult<Player> = { value: undefined as never, done: true };
 export const EMPTY_PLAYER_ITERATOR: IterableIterator<Player> = {
@@ -604,7 +604,7 @@ const PlayerOps: CommandHandlers = {
         const level = state.activePlayer.levels[stat];
         const clampedLevel = Math.min(level, 99);
         const value = Math.floor((low * (99 - clampedLevel)) / 98) + Math.floor((high * (clampedLevel - 1)) / 98) + 1;
-        const chance = Math.floor(JavaRandom.nextDouble() * 256);
+        const chance = Math.floor(scriptRandom() * 256);
 
         state.pushInt(value > chance ? 1 : 0);
     },

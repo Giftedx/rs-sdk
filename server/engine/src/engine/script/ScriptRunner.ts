@@ -30,7 +30,7 @@ import ScriptPointer from '#/engine/script/ScriptPointer.js';
 import ScriptState from '#/engine/script/ScriptState.js';
 import World from '#/engine/World.js';
 import Environment from '#/util/Environment.js';
-import JavaRandom from '#/util/JavaRandom.js';
+import { scriptRandom } from '#/util/SecureRandom.js';
 import { printError, printWarning } from '#/util/Logger.js';
 
 // Practice only: ACTION_TRACE_FILE names a file that gets one line for the first run of each script in this process.
@@ -366,12 +366,12 @@ export default class ScriptRunner {
                 }
                 case ScriptOpcode.RANDOM: {
                     const n = (intStack[isp - 1] ?? 0) | 0;
-                    intStack[isp - 1] = (JavaRandom.nextDouble() * n) | 0;
+                    intStack[isp - 1] = (scriptRandom() * n) | 0;
                     break;
                 }
                 case ScriptOpcode.RANDOMINC: {
                     const n = (intStack[isp - 1] ?? 0) | 0;
-                    intStack[isp - 1] = (JavaRandom.nextDouble() * (n + 1)) | 0;
+                    intStack[isp - 1] = (scriptRandom() * (n + 1)) | 0;
                     break;
                 }
                 case ScriptOpcode.ABS: {

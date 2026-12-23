@@ -81,8 +81,7 @@ import UpdateIgnoreList from '#/network/game/server/model/UpdateIgnoreList.js';
 import UpdateRebootTimer from '#/network/game/server/model/UpdateRebootTimer.js';
 import ClientSocket from '#/server/ClientSocket.js';
 import NullClientSocket from '#/server/NullClientSocket.js';
-import { simSeed, simSeedAnchor, simReseed, getSimRandDraws, simRandState, simMathRandom, simActionFlush, simNpcHash, simNpcHashSoa } from '#/simseed.js';
-import JavaRandom from '#/util/JavaRandom.js';
+import { simSeed, simSeedAnchor, simReseed, getSimRandDraws, simRandState, simActionFlush, simNpcHash, simNpcHashSoa } from '#/simseed.js';
 import { FriendsServerOpcodes } from '#/server/friend/FriendServer.js';
 import { FriendThreadMessage } from '#/server/friend/FriendThread.js';
 import { LoggerEventType } from '#/server/logger/LoggerEventType.js';
@@ -109,6 +108,7 @@ import Environment from '#/util/Environment.js';
 import { fromBase37, toBase37, toSafeName } from '#/util/JString.js';
 import LinkList from '#/datastruct/LinkList.js';
 import { printDebug, printError, printInfo } from '#/util/Logger.js';
+import { drawsFromSimSeed, secureRandom } from '#/util/SecureRandom.js';
 import OnDemand from './OnDemand.js';
 import { ObjDelayedRequest } from './entity/ObjDelayedRequest.js';
 import DbTableIndex from '#/cache/config/DbTableIndex.js';
@@ -1007,7 +1007,7 @@ class World {
             this.npcProcessCursor = -1;
             if (SIM_LOCKSTEP && process.env.SIM_TRACE_FILE) this.simTrace();
             simActionFlush();
-            if (simSeed !== null) JavaRandom.setSeed(simReseed(this.currentTick - this.simAnchorTick));
+            if (simSeed !== null) simReseed(this.currentTick - this.simAnchorTick);
             // rs-sdk: cap catch-up at 2 ticks of backlog. Sustained overload (many bots)
             // otherwise makes the world sprint at max speed until the full backlog replays.
             this.nextTick = Math.max(this.nextTick, start - this.tickRate * 2);
@@ -1374,7 +1374,7 @@ class World {
                 player.advancePlaytime(this.tickRate > 0 ? this.tickRate : World.TICKRATE);
 
                 if (this.currentTick % World.AFK_EVENTRATE === 0) {
-                    player.afkEventReady = Math.random() < (player.zonesAfk() ? World.AFK_CHANCE2 : World.AFK_CHANCE1);
+                    player.afkEventReady = secureRandom() < (player.zonesAfk() ? World.AFK_CHANCE2 : World.AFK_CHANCE1);
                 }
 
                 // - client input tracking
@@ -1505,7 +1505,7 @@ class World {
         }
         const zoneEpochs = collisionFlags.zoneEpochs;
         const currentTick = this.currentTick;
-        const fastRand = simSeed !== null && Math.random === simMathRandom;
+        const fastRand = drawsFromSimSeed();
         let randA = fastRand ? (simRandState[0] | 0) : 0;
         let randDraws = fastRand ? (simRandState[1] | 0) : 0;
 
@@ -1581,12 +1581,12 @@ class World {
                                     soa[o + 2] = wp;
                                 }
                             }
-                        } else if (Math.random() < 0.125) {
+                        } else if (secureRandom() < 0.125) {
                             const range = (meta >> 12) & 0x3ff;
                             const r2 = range * 2;
                             const startPos = soa[o + 5];
-                            const destX = ((startPos >> 14) & 0x3fff) + Math.round(Math.random() * r2 - range);
-                            const destZ = (startPos & 0x3fff) + Math.round(Math.random() * r2 - range);
+                            const destX = ((startPos >> 14) & 0x3fff) + Math.round(secureRandom() * r2 - range);
+                            const destZ = (startPos & 0x3fff) + Math.round(secureRandom() * r2 - range);
                             if (destX !== x || destZ !== z) {
                                 wp = ((destX & 0x3fff) << 14) | (destZ & 0x3fff);
                                 soa[o + 2] = wp;
@@ -3277,7 +3277,7 @@ class World {
             type: 'private_message',
             username: player.username,
             staffLvl: player.staffModLevel,
-            pmId: (Environment.node.id << 24) + ((Math.random() * 0xff) << 16) + this.pmCount++,
+            pmId: (Environment.node.id << 24) + ((secureRandom() * 0xff) << 16) + this.pmCount++,
             target: targetUsername37,
             message: message,
             coord: player.coord

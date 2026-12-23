@@ -31,6 +31,7 @@ import Obj from '../../src/engine/entity/Obj';
 import Environment from '../../src/util/Environment';
 import { toBase37 } from '../../src/util/JString';
 import { simRandState } from '../../src/simseed';
+import { setRandomSource } from '../../src/util/SecureRandom';
 
 test('World trace counts random draws across unsigned counter wrap', () => {
     const trace = (World as unknown as { simTrace(): void }).simTrace;
@@ -287,8 +288,7 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
         if (process.env.SIM_LOCKSTEP === '1' && Number(process.env.SIM_NPC_NEAR) > 0) {
             // With SIM_NPC_NEAR>0, proximity filtering can skip turns, so promoteNpcFast must be disabled
             // to avoid advancing lazy clocks over skipped ticks.
-            const origRandNear = Math.random;
-            Math.random = () => 0.99;
+            setRandomSource(() => 0.99);
             try {
                 World.currentTick = 100;
                 w.npcProcessCursor = -1;
@@ -308,13 +308,12 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
                 expect(npc.stuckCounter).toBe(stuckAt101 + 1);
                 expect(npc.lifecycleTick).toBe(lcAt101 - 1);
             } finally {
-                Math.random = origRandNear;
+                setRandomSource(null);
             }
             return;
         }
         // The spawn tick can queue a random waypoint before the first fast turn.
-        const origRand = Math.random;
-        Math.random = () => 0.99;
+        setRandomSource(() => 0.99);
         try {
             World.currentTick = 100;
             w.npcProcessCursor = -1;
@@ -432,14 +431,14 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             collisionFlags.deallocateIfPresent(sx, sz, 0);
             expect(collisionFlags.isZoneAllocated(sx, sz, 0)).toBe(false);
             let randCalls = 0;
-            Math.random = () => {
+            setRandomSource(() => {
                 // First tick: <0.125 triggers wander; dx=+1 (0.5 + 1/(2*range)), dz=0 (0.5); next ticks: 0.99 (no wander).
                 const c = randCalls++;
                 if (c === 0) return 0.01;
                 if (c === 1) return 1.0; // destX = startX + range (> sx, interior if clamped; use sx=3220, range>=1)
                 if (c === 2) return 0.5; // destZ = startZ
                 return 0.99;
-            };
+            });
             World.currentTick = 108;
             w.npcProcessCursor = -1;
             w.processNpcs();
@@ -541,7 +540,7 @@ test('World SoA NPC pass preserves lazy clocks, stuck-epoch invalidation, waypoi
             expect(npc.x).toBe(bx + 1);
             collisionFlags.deallocateIfPresent(bx + 1, sz, 0);
         } finally {
-            Math.random = origRand;
+            setRandomSource(null);
         }
     } finally {
         World.removeNpc(npc, -1);
@@ -586,11 +585,10 @@ test('World SoA promotes 3x3 and 4x4 NPCs with exact faceAngle, moveSquare occup
     const npc3 = new Npc(0, sx, sz, 3, 3, EntityLifeCycle.RESPAWN, nid3, type3Id, BlockWalk.NPC);
     const npc4 = new Npc(0, sx + 8, sz, 4, 4, EntityLifeCycle.RESPAWN, nid4, type4Id, BlockWalk.NPC);
 
-    const origRand = Math.random;
     try {
         World.addNpc(npc3, -1, true);
         World.addNpc(npc4, -1, true);
-        Math.random = () => 0.99;
+        setRandomSource(() => 0.99);
 
         // Tick 199 clears spawn tele flag; tick 200 promotes both 3x3 and 4x4 NPCs into SoA while idle (when SIM_NPC_NEAR is off).
         const nearMode = Number(process.env.SIM_NPC_NEAR ?? 0) > 0;
@@ -612,17 +610,17 @@ test('World SoA promotes 3x3 and 4x4 NPCs with exact faceAngle, moveSquare occup
             // Tick 201: trigger SoA wander east for both npc3 (blocked by LOC at sx+3,sz -> caches interior stuck epoch)
             // and npc4 (steps east sx+8 -> sx+9 purely through stepSoaLargeNpc).
             let rCall = 0;
-            Math.random = () => {
+            setRandomSource(() => {
                 const c = rCall++;
                 if (c === 0 || c === 3) return 0.01; // < 0.125 triggers wander for npc3 then npc4
                 if (c === 1 || c === 4) return 1.0;  // destX = startX + wanderRange (> x)
                 if (c === 2 || c === 5) return 0.5;  // destZ = startZ
                 return 0.99;
-            };
+            });
             World.currentTick = 201;
             w.npcProcessCursor = -1;
             w.processNpcs();
-            Math.random = () => 0.99;
+            setRandomSource(() => 0.99);
             World.syncNpcFromSoa(npc4);
             expect(npc4.x).toBe(sx + 9);
             expect(npc4.faceAngleX).toBe(((sx + 10) << 1) + 4);
@@ -697,7 +695,7 @@ test('World SoA promotes 3x3 and 4x4 NPCs with exact faceAngle, moveSquare occup
             w.zonesTracking.delete(zone);
         }
     } finally {
-        Math.random = origRand;
+        setRandomSource(null);
         World.removeNpc(npc3, -1);
         World.removeNpc(npc4, -1);
         World.npcs.remove(nid3);
