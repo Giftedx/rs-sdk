@@ -31,7 +31,8 @@ class DoublyLinkListIterator<T extends DoublyLinkable> implements IterableIterat
             this.started = true;
             link = this.reverse ? this.list.tail() : this.list.head();
         } else {
-            this.list.cursor = this.savedCursor;
+            // the loop body may have removed the node we were about to visit
+            this.list.cursor = this.savedCursor?.prev2 ? this.savedCursor : null;
             link = this.reverse ? this.list.prev() : this.list.next();
         }
         if (link === null) {
@@ -132,9 +133,10 @@ export default class DoublyLinkList<T extends DoublyLinkable> {
         const sentinel = this.sentinel;
         let node = sentinel.next2;
         while (node && node !== sentinel) {
-            const next = node.next2;
+            const next: DoublyLinkable | null = node.next2;
             cb(node as T);
-            node = next;
+            // the loop body may have removed the node we were about to visit
+            node = next?.prev2 ? next : null;
         }
     }
 }

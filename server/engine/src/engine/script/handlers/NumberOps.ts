@@ -1,7 +1,7 @@
 import { ScriptOpcode } from '#/engine/script/ScriptOpcode.js';
 import { CommandHandlers } from '#/engine/script/ScriptRunner.js';
-import JavaRandom from '#/util/JavaRandom.js';
 import { bitcount, clearBitRange, MASK, setBitRange } from '#/util/Numbers.js';
+import { scriptRandom } from '#/util/SecureRandom.js';
 import Trig from '#/util/Trig.js';
 
 const NumberOps: CommandHandlers = {
@@ -31,12 +31,12 @@ const NumberOps: CommandHandlers = {
 
     [ScriptOpcode.RANDOM]: state => {
         const n = state.popInt();
-        state.pushInt(JavaRandom.nextDouble() * n);
+        state.pushInt(scriptRandom() * n);
     },
 
     [ScriptOpcode.RANDOMINC]: state => {
         const n = state.popInt();
-        state.pushInt(JavaRandom.nextDouble() * (n + 1));
+        state.pushInt(scriptRandom() * (n + 1));
     },
 
     [ScriptOpcode.INTERPOLATE]: state => {

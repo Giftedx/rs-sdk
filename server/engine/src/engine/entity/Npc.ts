@@ -39,6 +39,7 @@ import World from '#/engine/World.js';
 import { simAction, simActionOn } from '#/simseed.js';
 import LinkList from '#/datastruct/LinkList.js';
 import { printError } from '#/util/Logger.js';
+import { secureRandom } from '#/util/SecureRandom.js';
 
 // Indexed by (stepX + 1) + (stepZ + 1) * 3 -> Direction (matches CoordGrid.face).
 const NPC_FACE_LUT = new Int8Array([5, 6, 7, 3, -1, 4, 0, 1, 2]);
@@ -338,7 +339,7 @@ export default class Npc extends PathingEntity {
             if (this.targetOp === NpcMode.WANDER) {
                 const type = this.getType();
                 if (type.moverestrict !== MoveRestrict.NOMOVE) {
-                    if (Math.random() < 0.125) {
+                    if (secureRandom() < 0.125) {
                         this.wander(type.wanderrange);
                     }
                     if (this.waypointIndex !== -1) {
@@ -638,7 +639,7 @@ export default class Npc extends PathingEntity {
 
         // Pick randomly from the hunted entities
         if (hunted.length > 0) {
-            this.huntTarget = hunted[Math.floor(Math.random() * hunted.length)];
+            this.huntTarget = hunted[Math.floor(secureRandom() * hunted.length)];
         }
     }
 
@@ -1054,8 +1055,8 @@ export default class Npc extends PathingEntity {
     }
 
     private wander(range: number) {
-        const dx = Math.round(Math.random() * (range * 2) - range);
-        const dz = Math.round(Math.random() * (range * 2) - range);
+        const dx = Math.round(secureRandom() * (range * 2) - range);
+        const dz = Math.round(secureRandom() * (range * 2) - range);
         const destX = this.startX + dx;
         const destZ = this.startZ + dz;
 
@@ -1072,7 +1073,7 @@ export default class Npc extends PathingEntity {
         const type = this.getType();
 
         // 1/8 chance to move every tick (even if they already have a destination)
-        if (type.moverestrict !== MoveRestrict.NOMOVE && Math.random() < 0.125) {
+        if (type.moverestrict !== MoveRestrict.NOMOVE && secureRandom() < 0.125) {
             this.wander(type.wanderrange);
         }
 

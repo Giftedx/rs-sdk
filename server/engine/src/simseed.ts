@@ -1,7 +1,8 @@
 // Lockstep sim (SIM_LOCKSTEP=1 only): SIM_SEED=<int> makes the world's randomness repeatable. app.ts imports this
-// first, so Math.random is replaced before any module draws from it. The World reseeds Math.random and JavaRandom at
-// the start of every cycle from (seed, ticks since the anchor login): the rolls of tick N after the measured account
-// logged in are the same in every run with the same seed. SIM_SEED_ANCHOR (regex) names the login that starts the count.
+// first, so Math.random is replaced before any module draws from it. While a seed is set, util/SecureRandom.ts draws from
+// the two streams of this file; without a seed it draws from the OS. The World reseeds both streams at the start of every
+// cycle from (seed, ticks since the anchor login): the rolls of tick N after the measured account logged in are the same
+// in every run with the same seed. SIM_SEED_ANCHOR (regex) names the login that starts the count.
 // Adapted from TestingPurposes/rs-stun-toolkit simseed.ts (MIT); never active on a wall-clock engine.
 const seedEnv = process.env.SIM_LOCKSTEP === '1' ? process.env.SIM_SEED : undefined;
 export const simSeed: number | null = seedEnv !== undefined && seedEnv !== '' ? (Number(seedEnv) >>> 0 || 1) : null;
@@ -14,16 +15,37 @@ const mix = (x: number, y: number) => {
     h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
     return (h ^ (h >>> 16)) >>> 0;
 };
-/** Reseed Math.random for tick `n` since the anchor login; returns a 31-bit seed for JavaRandom. */
-export function simReseed(n: number): number {
+// State of the script stream: the 48-bit java.util.Random generator in 16-bit limbs.
+let s2 = 0;
+let s1 = 0;
+let s0 = 0;
+function scriptBits(bits: number): number {
+    const r0 = s0 * 0xe66d + 0xb;
+    const r1 = s1 * 0xe66d + s0 * 0xdeec + (r0 >>> 16);
+    const r2 = s2 * 0xe66d + s1 * 0xdeec + s0 * 0x5 + (r1 >>> 16);
+    s0 = r0 & 0xffff;
+    s1 = r1 & 0xffff;
+    s2 = r2 & 0xffff;
+    return (s2 * 0x10000 + s1) >>> (32 - bits);
+}
+/** Reseed both streams for tick `n` since the anchor login. */
+export function simReseed(n: number): void {
     simRandState[0] = mix(simSeed!, n) || 1;
-    return mix(simSeed! ^ 0x5bd1e995, n) & 0x7fffffff;
+    const script = mix(simSeed! ^ 0x5bd1e995, n) & 0x7fffffff;
+    s0 = (script & 0xffff) ^ 0xe66d;
+    s1 = (script >>> 16) ^ 0xdeec;
+    s2 = 0x5;
 }
 /** Math.random draws so far; the per-tick trace prints the difference. */
 export function getSimRandDraws(): number {
     return simRandState[1];
 }
 export let simMathRandom: (() => number) | null = null;
+/** Seeded rolls for content scripts (java.util.Random.nextDouble), or null without a seed. */
+export const simScriptRandom: (() => number) | null = simSeed === null ? null : () => {
+    const high = scriptBits(26);
+    return (high * 0x8000000 + scriptBits(27)) / 0x20000000000000;
+};
 if (simSeed !== null) {
     // mulberry32
     simMathRandom = () => {
@@ -36,6 +58,7 @@ if (simSeed !== null) {
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
     Math.random = simMathRandom;
+    simReseed(0);
     console.log(`[sim] SIM_SEED=${simSeed}: world randomness reseeded every tick (anchor ${simSeedAnchor})`);
 }
 

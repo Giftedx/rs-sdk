@@ -23,7 +23,7 @@ function harness() {
     const bot = new BotActions(sdk);
     const refuse = () => {
         internal.state.tick += 1;
-        internal.state.gameMessages = [{ text: "I can't reach that!", tick: internal.state.tick, observationId: 1000 + internal.state.tick }];
+        internal.state.gameMessages = [{ type: 0, text: "I can't reach that!", tick: internal.state.tick, observationId: 1000 + internal.state.tick }];
         setTimeout(() => { for (const listener of internal.stateListeners) listener(internal.state); }, 5);
         return { success: true, message: 'dispatched' };
     };
@@ -52,7 +52,7 @@ describe("SDK waits end on \"I can't reach that!\"", () => {
 
     test('openShop ignores a "can\'t reach" message from before the click', async () => {
         const h = harness();
-        h.internal.state.gameMessages = [{ text: "I can't reach that!", tick: 1, observationId: 900 }];
+        h.internal.state.gameMessages = [{ type: 0, text: "I can't reach that!", tick: 1, observationId: 900 }];
         h.sdk.sendInteractNpc = async () => {
             h.internal.state.shop = { isOpen: true, title: 'General Store' };
             setTimeout(() => { for (const listener of h.internal.stateListeners) listener(h.internal.state); }, 5);

@@ -443,7 +443,7 @@ export class BotActions {
         try {
             await this.sdk.waitForCondition(state => {
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes("can't reach") || text.includes("cannot reach")) {
                             return true;
@@ -565,7 +565,7 @@ export class BotActions {
             await this.sdk.waitForCondition(state => {
                 // Check for "can't reach" messages
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes("can't reach") || text.includes("cannot reach")) {
                             return true;
@@ -665,7 +665,7 @@ export class BotActions {
             await this.sdk.waitForCondition(state => {
                 // Check for "can't reach" messages
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes("can't reach") || text.includes("cannot reach")) {
                             return true;
@@ -787,7 +787,7 @@ export class BotActions {
 
                 const failureMessages = ["can't light a fire", "you need to move", "can't do that here"];
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (failureMessages.some(f => text.includes(f))) {
                             return true;
@@ -934,7 +934,7 @@ export class BotActions {
             const finalState = await this.sdk.waitForCondition(state => {
                 // Check for failure messages
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes("can't reach") || text.includes("cannot reach")) {
                             return true;
@@ -952,7 +952,7 @@ export class BotActions {
 
             // Check for failure reasons
             for (const msg of finalState.gameMessages) {
-                if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                     const text = msg.text.toLowerCase();
                     if (text.includes("can't reach") || text.includes("cannot reach")) {
                         return { success: false, message: `Cannot reach ${item.name} - path blocked`, reason: 'cant_reach' };
@@ -1034,7 +1034,7 @@ export class BotActions {
             const finalState = await this.sdk.waitForCondition(state => {
                 // Check for can't-reach messages
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes("can't reach") || text.includes("cannot reach")) return true;
                     }
@@ -1621,7 +1621,7 @@ export class BotActions {
             try {
                 const finalState = await this.sdk.waitForCondition(state => {
                     for (const msg of state.gameMessages) {
-                        if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                        if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                             const text = msg.text.toLowerCase();
                             if (text.includes("can't sell this item")) {
                                 return true;
@@ -1634,7 +1634,7 @@ export class BotActions {
                 }, 5000);
 
                 for (const msg of finalState.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         let rejection: string | null = null;
                         if (text.includes("can't sell this item to this shop")) {
@@ -1697,7 +1697,7 @@ export class BotActions {
             try {
                 const finalState = await this.sdk.waitForCondition(s => {
                     for (const msg of s.gameMessages) {
-                        if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                        if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                             if (msg.text.toLowerCase().includes("can't sell this item")) {
                                 return true;
                             }
@@ -1709,7 +1709,7 @@ export class BotActions {
                 }, 3000);
 
                 for (const msg of finalState.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes("can't sell this item to this shop")) {
                             return {
@@ -3176,7 +3176,7 @@ export class BotActions {
                 if (this.helpers.findPvpRefusal(msgBaseline)) return true;
 
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline) &&
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline) &&
                         msg.text.toLowerCase().includes("can't reach")) {
                         return true;
                     }
@@ -3620,7 +3620,7 @@ export class BotActions {
 
             // Check for failure messages
             for (const msg of state.gameMessages) {
-                if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                     const text = msg.text.toLowerCase();
                     if (text.includes("need a higher") || text.includes("level to")) {
                         return { success: false, message: 'Fletching level too low' };
@@ -3790,7 +3790,7 @@ export class BotActions {
 
             // Check for failure messages
             for (const msg of state.gameMessages) {
-                if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                     const text = msg.text.toLowerCase();
                     if (text.includes("need a crafting level") || text.includes("level to")) {
                         return { success: false, message: 'Crafting level too low', reason: 'level_too_low' };
@@ -4060,7 +4060,7 @@ export class BotActions {
 
             // Check for failure messages
             for (const msg of state.gameMessages) {
-                if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                     const text = msg.text.toLowerCase();
                     if (text.includes("need a smithing level") || text.includes("level to")) {
                         return { success: false, message: 'Smithing level too low', reason: 'level_too_low' };
@@ -4282,7 +4282,7 @@ export class BotActions {
             const finalState = await this.sdk.waitForCondition(state => {
                 // Check for can't-reach messages
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes("can't reach") || text.includes("cannot reach")) return true;
                     }
@@ -4413,7 +4413,7 @@ export class BotActions {
             const finalState = await this.sdk.waitForCondition(state => {
                 // Check for can't-reach messages
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes("can't reach") || text.includes("cannot reach")) return true;
                     }
@@ -4533,7 +4533,7 @@ export class BotActions {
 
                 // Resolved: stunned, or the walk failed
                 for (const msg of state.gameMessages) {
-                    if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                    if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                         const text = msg.text.toLowerCase();
                         if (text.includes('stunned') || text.includes('caught') || text.includes('stun')) return true;
                         if (text.includes('you fail to pick')) return true;
@@ -4565,7 +4565,7 @@ export class BotActions {
 
             // Check what happened
             for (const msg of finalState.gameMessages) {
-                if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                     const text = msg.text.toLowerCase();
                     if (text.includes("can't reach") || text.includes('cannot reach')) {
                         return { success: false, message: `Can't reach ${npc.name}`, reason: 'cant_reach' };
@@ -4895,7 +4895,7 @@ export class BotActions {
 
             // Check for failure messages
             for (const msg of state.gameMessages) {
-                if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                     const text = msg.text.toLowerCase();
                     if (text.includes("need a crafting level") || text.includes("level to")) {
                         return { success: false, message: 'Crafting level too low', reason: 'level_too_low' };
@@ -5002,7 +5002,7 @@ export class BotActions {
 
             // Check for failure messages
             for (const msg of state.gameMessages) {
-                if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                     const text = msg.text.toLowerCase();
                     if (text.includes("do not have enough") || text.includes("don't have enough") || text.includes("need runes")) {
                         return { success: false, message: 'Not enough runes', reason: 'no_runes' };
@@ -5106,7 +5106,7 @@ export class BotActions {
 
             // Check for failure messages
             for (const msg of state.gameMessages) {
-                if (this.helpers.isMessageAfter(msg, msgBaseline)) {
+                if (this.helpers.isServerMessageAfter(msg, msgBaseline)) {
                     const text = msg.text.toLowerCase();
                     if (text.includes("need a crafting level") || text.includes("level to")) {
                         return { success: false, message: 'Crafting level too low', reason: 'level_too_low' };
