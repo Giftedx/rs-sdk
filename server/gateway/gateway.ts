@@ -16,13 +16,14 @@ import { chunkMessage } from '../../sdk/chunking';
 import { repeatsLastFanout } from './state-fanout';
 import { StateFieldSampler, TrafficMeter, formatFieldReport, formatTrafficReport, type ConnectionLabel } from './traffic';
 import { isIP } from 'node:net';
+import { listenHost } from '../engine/src/util/ListenHost';
 import { startMemoryDiagnostics } from '../engine/src/util/MemoryDiagnostics';
 import { networkPressure } from '../engine/src/util/NetworkPressure';
 
 const GATEWAY_PORT = parseInt(process.env.AGENT_PORT || '7780');
 // Bind address. Fleet hosts running a private gateway set 127.0.0.1 so only
 // local processes can reach it (it has no auth when LOGIN_SERVER is off).
-const GATEWAY_HOSTNAME = process.env.GATEWAY_HOSTNAME || '0.0.0.0';
+const GATEWAY_HOSTNAME = process.env.GATEWAY_HOSTNAME || listenHost('0.0.0.0');
 // Optional second listener that clients reach directly (e.g. wss://host:7443
 // -> 7781), instead of through the game server's /gateway relay. It negotiates
 // permessage-deflate: live state frames compress to ~13% at ~6 ms CPU per MB,

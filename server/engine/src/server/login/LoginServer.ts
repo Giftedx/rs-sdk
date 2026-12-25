@@ -14,6 +14,7 @@ import { PlayerStatEnabled } from '#/engine/entity/PlayerStat.js';
 import Packet from '#/io/Packet.js';
 import Environment from '#/util/Environment.js';
 import { toSafeName } from '#/util/JString.js';
+import { listenHost } from '#/util/ListenHost.js';
 import { printInfo, printWarning } from '#/util/Logger.js';
 import { startManagementWeb } from '#/web.js';
 import { QUEST_POINTS_HISCORE_TYPE } from '#/web/utils.js';
@@ -476,7 +477,7 @@ export default class LoginServer {
             printWarning('qp varp is not scope=perm - the quest points hiscore will not update');
         }
 
-        this.server = new WebSocketServer({ port: Environment.login.port, host: '0.0.0.0' }, () => {
+        this.server = new WebSocketServer({ port: Environment.login.port, host: listenHost('0.0.0.0') }, () => {
             printInfo(`Login server listening on port ${Environment.login.port}`);
         });
 

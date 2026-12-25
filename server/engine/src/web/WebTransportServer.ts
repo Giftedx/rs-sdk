@@ -1,3 +1,4 @@
+import { listenHost } from '../util/ListenHost.js';
 import { WebSocketBridge, type UpstreamSocket } from './WebSocketBridge.js';
 import { gatewayLabelQuery, getIp } from './utils.js';
 import { TRANSPORT_KEY, TRANSPORT_PEER } from './transportAuth.js';
@@ -26,7 +27,7 @@ function stripHopHeaders(headers: Headers): void {
 export function startWebTransportServer(options: WebTransportOptions) {
     let feeds = 0;
     return Bun.serve<SocketData, {}>({
-        hostname: options.hostname ?? '0.0.0.0', port: options.port,
+        hostname: options.hostname ?? listenHost('0.0.0.0'), port: options.port,
         // Match the engine's default request limit; stream bodies instead of buffering.
         maxRequestBodySize: 128 * 1024 * 1024,
         async fetch(req, server) {
