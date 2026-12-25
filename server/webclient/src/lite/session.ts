@@ -60,6 +60,8 @@ export interface SessionOptions {
      */
     profanityFilter?: boolean;
     quiet?: boolean;
+    /** Install connection observers before the first incoming packet is handled. */
+    onClient?(client: LiteClient): void;
     /**
      * Called exactly once when the packet loop ends, whatever the cause. Fires
      * before `stopped` resolves, so a supervisor can re-login straight away.
@@ -169,6 +171,7 @@ export async function startSession(opts: SessionOptions): Promise<LiteSession> {
         password: opts.password,
         maxMessageLength: opts.maxMessageLength
     });
+    try { opts.onClient?.(client); } catch (error) { connection.close(); throw error; }
 
     let running = true;
     let cycles = 0;
