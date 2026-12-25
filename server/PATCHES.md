@@ -82,6 +82,10 @@ next sync.
       in `src/db/query.ts` (`typeof Bun !== 'undefined'` → bun:sqlite, else upstream's
       `node:sqlite`). Upstream is node-primary; **Bun does not implement `node:sqlite`** —
       without this the engine won't boot under bun.
+- [ ] **Versions that Prisma pins** — `overrides` in `server/engine/package.json` lifts `effect` and `mysql2`
+      above the exact versions that `prisma` 7.10.1 asks for, because those versions have advisories.
+      Delete an entry when Prisma itself asks for a fixed version.
+      Verify: `bun audit` and `bun test test/prisma.test.ts`.
 - [ ] **SQLite WAL + busy_timeout** — `src/db/query.ts` runs
       `journal_mode=WAL; synchronous=NORMAL; busy_timeout=10000` on every connection.
       Each worker thread has its own connection; without WAL a logger write burst
