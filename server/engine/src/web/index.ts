@@ -2,6 +2,7 @@ import { register } from 'prom-client';
 import Environment from '#/util/Environment.js';
 import World from '#/engine/World.js';
 import { toSafeName } from '#/util/JString.js';
+import { listenHost } from '#/util/ListenHost.js';
 import { WebSocketData, handleWebSocketUpgrade, handleGatewayEndpointGet, websocketHandlers } from './websocket.js';
 import { getIp, isTrustedProxy } from './utils.js';
 import { getPlayerPositionsJson } from './worldfeed.js';
@@ -92,7 +93,7 @@ export async function startWeb() {
     setTransportSecret(secret);
     const engine = Bun.serve<WebSocketData, WebSocketRoutes>({
         port: offThread ? 0 : Environment.WEB_PORT,
-        hostname: offThread ? '127.0.0.1' : '0.0.0.0',
+        hostname: offThread ? '127.0.0.1' : listenHost('0.0.0.0'),
         async fetch(req, server) {
             if (offThread && !isTransportRequest(req)) return new Response('Forbidden', { status: 403 });
             const url = new URL(req.url ?? '', `http://${req.headers.get('host')}`);
@@ -411,6 +412,7 @@ let profileRunning = false;
 export async function startManagementWeb() {
     Bun.serve({
         port: Environment.WEB_MANAGEMENT_PORT,
+        hostname: listenHost(undefined),
         routes: {
             // computed per request (a static Response here froze the metrics at startup)
             '/prometheus': async () => new Response(await register.metrics(), {

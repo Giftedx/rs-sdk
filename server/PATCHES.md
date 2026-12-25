@@ -43,6 +43,12 @@ next sync.
       over the game WS; false ⇒ stalls at ~60% "Connecting to update server").
 - [ ] **`WorldConfig.ts`** — default `web.port = 8888` on all platforms; `xpRate = 25`, `slayerXpRate = 10`
       (Slayer only, applied in `Player.addXp`; env `NODE_SLAYER_XPRATE`).
+- [ ] **Listen address** — `util/ListenHost.ts` (rs-sdk-only): every server of the engine and the gateway
+      takes its address from `listenHost()`. On Windows that is `127.0.0.1`, because a PC runs a private
+      world. On other hosts each server keeps its open address. `LISTEN_HOST` decides on every host:
+      set `LISTEN_HOST=0.0.0.0` on a PC to play from another device in its network. A sync brings back
+      upstream's `'0.0.0.0'` literals: wrap each one again.
+      Verify: `bun test test/listen-host.test.ts`.
 - [ ] **400-char chat** — `WorldConfig.ts` default `node.maxMessageLength = 400` (classic 80).
       Paired pieces, all required: `wordenc/WordPack.ts` caps follow
       `Environment.node.maxMessageLength` (not hardcoded 80) AND clamps packed output to

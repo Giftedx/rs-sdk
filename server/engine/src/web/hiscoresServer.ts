@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 
 import Environment from '#/util/Environment.js';
+import { listenHost } from '#/util/ListenHost.js';
 import { handleHiscoresPage, handleHiscoresPlayerPage, handleHiscoresOutfitPage, handleHiscoresBankPage, handleHiscoresRunitePage, handleIronmanStatusApi, handleHiscoresJsonApi } from './pages/hiscores.js';
 import { handlePublicFiles } from './pages/static.js';
 import { handleSpriteRequest } from './sprites/SpriteRenderer.js';
@@ -123,6 +124,7 @@ export function handleViewerAssets(url: URL): Response | null {
 export function startHiscoresWeb() {
     Bun.serve({
         port: Environment.HISCORES_WEB_PORT,
+        hostname: listenHost(undefined),
         async fetch(req) {
             const url = new URL(req.url ?? '', `http://${req.headers.get('host')}`);
 

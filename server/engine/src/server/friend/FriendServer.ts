@@ -6,6 +6,7 @@ import InternalClient from '#/server/InternalClient.js';
 import { ChatModePrivate } from '#/engine/entity/ChatModes.js';
 import Environment from '#/util/Environment.js';
 import { fromBase37, toBase37 } from '#/util/JString.js';
+import { listenHost } from '#/util/ListenHost.js';
 import { printInfo } from '#/util/Logger.js';
 
 /**
@@ -71,7 +72,7 @@ export class FriendServer {
     private socketByWorld: Record<number, WebSocket> = {};
 
     constructor() {
-        this.server = new WebSocketServer({ port: Environment.friend.port, host: '0.0.0.0' }, () => {
+        this.server = new WebSocketServer({ port: Environment.friend.port, host: listenHost('0.0.0.0') }, () => {
             printInfo(`Friend server listening on port ${Environment.friend.port}`);
         });
 

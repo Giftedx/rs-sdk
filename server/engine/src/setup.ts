@@ -7,6 +7,7 @@ import ejs from 'ejs';
 import { register } from 'prom-client';
 
 import Environment from '#/util/Environment.js';
+import { listenHost } from '#/util/ListenHost.js';
 import { createDefaultWorldConfig, loadWorldConfig, normalizeWorldConfig, saveWorldConfig } from '#/util/WorldConfig.js';
 import { printInfo } from '#/util/Logger.js';
 import kleur from 'kleur';
@@ -232,7 +233,7 @@ async function startManagementWeb(): Promise<void> {
     });
 
     await new Promise<void>(resolve => {
-        server.listen(Environment.web.managementPort, '0.0.0.0', () => resolve());
+        server.listen(Environment.web.managementPort, listenHost('0.0.0.0'), () => resolve());
     });
 }
 

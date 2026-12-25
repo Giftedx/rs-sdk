@@ -5,6 +5,7 @@ import { LoggerEventType } from '#/server/logger/LoggerEventType.js';
 import NullClientSocket from '#/server/NullClientSocket.js';
 import TcpClientSocket from '#/server/tcp/TcpClientSocket.js';
 import Environment from '#/util/Environment.js';
+import { listenHost } from '#/util/ListenHost.js';
 import OnDemand from '#/engine/OnDemand.js';
 
 export default class TcpServer {
@@ -67,6 +68,6 @@ export default class TcpServer {
             });
         });
 
-        this.tcp.listen(Environment.node.port, '0.0.0.0', () => {});
+        this.tcp.listen(Environment.node.port, listenHost('0.0.0.0'), () => {});
     }
 }
