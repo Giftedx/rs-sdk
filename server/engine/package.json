@@ -39,7 +39,7 @@
     ]
   },
   "dependencies": {
-    "@isaacs/ttlcache": "2.1.5",
+    "@isaacs/ttlcache": "3.0.1",
     "@jimp/js-png": "2.3.1",
     "@jimp/plugin-quantize": "2.3.1",
     "@lostcityrs/runescript": "0.9.8",

@@ -5,7 +5,7 @@
     "": {
       "name": "engine-ts",
       "dependencies": {
-        "@isaacs/ttlcache": "2.1.5",
+        "@isaacs/ttlcache": "3.0.1",
         "@jimp/js-png": "2.3.1",
         "@jimp/plugin-quantize": "2.3.1",
         "@lostcityrs/runescript": "0.9.8",
@@ -96,7 +96,7 @@
 
     "@isaacs/nonrecursive-glob-match": ["@isaacs/nonrecursive-glob-match@1.1.0", "", {}, "sha512-GPm/Dbvk5RLmhRnxXIa7nTpK0xtl4E0wj0MslsuNiJ1FIROU+2+9lgUC/dgF7Ey4QCWhfEsgxilMRMCdHPfDfw=="],
 
-    "@isaacs/ttlcache": ["@isaacs/ttlcache@2.1.5", "", {}, "sha512-VwGZqqjAWPICTmxUZnbpEfO60LhPWzquik+bmyXGY7pYRn6diEvCI5i6Ca+J6o2y4vS73HrpuMTo2dOvUevH8w=="],
+    "@isaacs/ttlcache": ["@isaacs/ttlcache@3.0.1", "", {}, "sha512-4KL9XD6VeO2zF16/hBe9HE+XfqDNGIfhdYq7VTCEYuv8H7hE5AEVBCojZ5ica3+D1CtxfLF1ATMNGmW6sbCWFQ=="],
 
     "@jimp/core": ["@jimp/core@2.3.1", "", { "dependencies": { "@jimp/file-ops": "2.3.1", "@jimp/types": "2.3.1", "@jimp/utils": "2.3.1", "buffer": "^6.0.3", "exif-parser": "^0.1.12", "file-type": "^22.3.0", "mime": "3", "pako": "^1.0.11" } }, "sha512-foOrVhbz79Px9UXCywa4NduzsmOvwaeYdVaAkcHmlstk5ZtLkn7bG5jfZVsmb7LjhRiJBY4TwEfEKle7ykf3/w=="],
 
