@@ -127,6 +127,8 @@ cd server/gateway && bun run gateway
 
 The gateway listens on `ws://localhost:7780` by default (configurable via `AGENT_PORT` env var).
 
+On Windows the engine and the gateway accept connections from the same PC only. To let other devices in your network connect, set the environment variable `LISTEN_HOST=0.0.0.0` for both.
+
 ## Development checks
 
 Install the root and webclient dependencies, then run the same checks as CI:
