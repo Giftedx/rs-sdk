@@ -12,7 +12,7 @@ if (!args.some(arg => arg === '--config' || arg.startsWith('--config='))) {
 const config = loadWorldConfig();
 const databaseUrl = getDatabaseUrl(config);
 
-const prismaCli = fileURLToPath(new URL('./build/index.js', import.meta.resolve('prisma/package.json')));
+const prismaCli = fileURLToPath(new URL('./build/prisma7.js', import.meta.resolve('@prisma/prisma7/package.json')));
 
 const result = child_process.spawnSync(process.execPath, [prismaCli, ...args], {
     windowsHide: true,

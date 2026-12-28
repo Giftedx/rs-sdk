@@ -24,7 +24,7 @@ test('Prisma validates both schemas, generates Kysely types and deploys SQLite t
         writeFileSync(types, shared);
         for (const world of ['singleworld', 'multiworld']) {
             const config = `prisma/${world}/prisma.config.ts`;
-            run('--bun', 'prisma', 'validate', '--config', config);
+            run('--bun', 'prisma7', 'validate', '--config', config);
             run('run', world === 'singleworld' ? 'sqlite:generate' : 'db:generate');
             expect(readFileSync(join(cwd, 'out', world, 'types.ts'), 'utf8')).toContain('account_login');
             expect(readFileSync(types, 'utf8')).toBe(shared);

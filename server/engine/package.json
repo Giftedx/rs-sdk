@@ -26,10 +26,10 @@
     "prepare": "husky",
     "quickstart": "bun run src/app.ts",
     "setup": "bun i && bun run src/setup.ts",
-    "sqlite:migrate": "bun prisma/singleworld/database.ts && bun --bun prisma migrate deploy --config prisma/singleworld/prisma.config.ts",
-    "sqlite:generate": "bun --bun prisma generate --config prisma/singleworld/prisma.config.ts",
-    "sqlite:reset": "bun --bun prisma migrate reset --force --config prisma/singleworld/prisma.config.ts",
-    "sqlite:schema": "bun prisma/singleworld/database.ts && bun --bun prisma migrate dev --config prisma/singleworld/prisma.config.ts",
+    "sqlite:migrate": "bun prisma/singleworld/database.ts && bun --bun prisma7 migrate deploy --config prisma/singleworld/prisma.config.ts",
+    "sqlite:generate": "bun --bun prisma7 generate --config prisma/singleworld/prisma.config.ts",
+    "sqlite:reset": "bun --bun prisma7 migrate reset --force --config prisma/singleworld/prisma.config.ts",
+    "sqlite:schema": "bun prisma/singleworld/database.ts && bun --bun prisma7 migrate dev --config prisma/singleworld/prisma.config.ts",
     "start": "bun install && bun run src/app.ts"
   },
   "lint-staged": {
@@ -66,7 +66,7 @@
     "husky": "9.1.7",
     "lint-staged": "17.7.1",
     "prettier": "3.10.3",
-    "prisma": "7.10.1",
+    "@prisma/prisma7": "7.10.1",
     "prisma-kysely": "3.2.2",
     "typescript-eslint": "8.77.0"
   },
