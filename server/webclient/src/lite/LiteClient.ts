@@ -815,7 +815,7 @@ export class LiteClient {
     getDialogText(): string[] {
         return A.getDialogText(this);
     }
-    getInterfaceOptions(): Array<{ index: number; text: string; componentId: number }> {
+    getInterfaceOptions(): Array<{ index: number; text: string; componentId: number; modelId?: number }> {
         return A.getInterfaceOptions(this);
     }
     debugDialogComponents(): Array<{ id: number; type: number; buttonType: number; option: string; text: string }> {
@@ -924,10 +924,12 @@ export class LiteClient {
             }
         }
 
-        const interfaceOptions: Array<{ index: number; text: string; componentId: number }> = [];
+        const interfaceOptions: Array<{ index: number; text: string; componentId: number; modelId?: number }> = [];
         if (this.isViewportInterfaceOpen()) {
             for (const opt of this.getInterfaceOptions()) {
-                interfaceOptions.push({ index: opt.index, text: opt.text, componentId: opt.componentId });
+                interfaceOptions.push(opt.modelId !== undefined
+                    ? { index: opt.index, text: opt.text, componentId: opt.componentId, modelId: opt.modelId }
+                    : { index: opt.index, text: opt.text, componentId: opt.componentId });
             }
         }
 
@@ -941,6 +943,7 @@ export class LiteClient {
                 allComponents: allDialogComponents
             },
             interface: {
+                ...baseState.interface,
                 isOpen: this.isViewportInterfaceOpen(),
                 interfaceId: this.getViewportInterface(),
                 options: interfaceOptions,
