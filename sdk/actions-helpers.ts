@@ -25,7 +25,14 @@ export const PVP_REFUSALS = [
     'your level difference is too great',
     "i'm already under attack",
     'someone else is already fighting your opponent',
-    'kolodion allows only magical combat'
+    'kolodion allows only magical combat',
+    'that player is already being affected by this spell',
+    'your target is currently immune to that spell',
+    "that player won't let you teleport them",
+    'that player is busy',
+    "you can't use this teleport after level 20 wilderness",
+    'a mysterious force blocks your teleport spell',
+    'your magic level is not high enough for this spell', // bot.attack while auto-casting
 ] as const;
 
 /**
@@ -50,6 +57,12 @@ export const NO_RUNES_REFUSALS = [
 ] as const;
 
 const PASSAGE_LOC_RE = /door|gate|fence|barrier|pen\b/i;
+
+/** The Magic level refusal of every spell, from ~check_spell_requirements in skill_magic/scripts/magic.rs2. */
+export const LEVEL_REFUSALS = ['magic level is not high enough'] as const;
+
+/** `failedspell_impact` in server/content/pack/spotanim.pack: what a target shows when a spell splashes. */
+export const SPLASH_SPOTANIM = 85;
 
 export class ActionHelpers {
     constructor(private sdk: BotSDK) {}

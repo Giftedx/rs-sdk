@@ -14,6 +14,7 @@ let dialect: Dialect;
 // telemetry compaction during a post-deploy reconnect storm) starves login queries and
 // players see "login server offline". WAL adds db.sqlite-wal/-shm files; file-copy
 // backups must checkpoint first (sqlite3 db.sqlite ".backup out.db").
+// busy_timeout comes first: switching to WAL needs a lock itself, and without a timeout it throws when another connection is recovering the log.
 const SQLITE_PRAGMAS = "PRAGMA busy_timeout = 10000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;";
 
 if (Environment.db.backend === 'sqlite') {
