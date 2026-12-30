@@ -56,7 +56,7 @@ export const NO_RUNES_REFUSALS = [
     "don't have enough"
 ] as const;
 
-const PASSAGE_LOC_RE = /door|gate|fence|barrier|pen\b/i;
+const PASSAGE_LOC_RE = /door|gate|fence|barrier|curtain|pen\b/i;
 
 /** The Magic level refusal of every spell, from ~check_spell_requirements in skill_magic/scripts/magic.rs2. */
 export const LEVEL_REFUSALS = ['magic level is not high enough'] as const;
