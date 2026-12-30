@@ -141,4 +141,23 @@ describe('door routing helpers', () => {
         expect(result).toBe('opened');
         expect(h.calls).toEqual(['interact:3205,3200,30,1']);
     });
+
+    test('a closed curtain on the route opens like a door', async () => {
+        // loc_1528, 16 of them stand in walls that the path planner treats as doors.
+        const curtain = makeLoc({ id: 1528, name: 'Curtain', x: 3291, z: 3031 });
+        const planned = makeHelpers([curtain]);
+        expect(await planned.helpers.openDoorAt(3291, 3031)).toBe('opened');
+        const stuck = makeHelpers([curtain]);
+        expect(await stuck.helpers.tryOpenBlockingDoor()).toBe(true);
+        expect(stuck.calls).toEqual(['interact:3291,3031,1528,1']);
+    });
+
+    test('a wall that opens in a quest or a random event stays closed', async () => {
+        for (const [id, name] of [[2606, 'Wall'], [3390, 'Odd looking wall'], [4545, 'Strange wall'], [3626, 'Wall']] as const) {
+            const h = makeHelpers([makeLoc({ id, name, x: 3201, z: 3200 })]);
+            expect(await h.helpers.openDoorAt(3201, 3200)).toBe('not_found');
+            expect(await h.helpers.tryOpenBlockingDoor()).toBe(false);
+            expect(h.calls).toEqual([]);
+        }
+    });
 });
