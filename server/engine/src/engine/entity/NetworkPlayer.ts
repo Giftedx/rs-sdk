@@ -136,7 +136,9 @@ export class NetworkPlayer extends Player {
 
             if (decoder) {
                 const message = decoder.decode(NetworkPlayer.inBuf, this.client.waiting);
-                const success: boolean = ClientGameProtRepository.getHandler(packetType)?.handle(message, this) ?? false;
+                // rs-sdk: the dead and the leaving do nothing more, though their packets are still read
+                const ignored = message.category === ClientGameProtCategory.USER_EVENT && (this.loggingOut || this.isDying());
+                const success: boolean = !ignored && (ClientGameProtRepository.getHandler(packetType)?.handle(message, this) ?? false);
                 if (simActionOn && message.constructor.name !== 'NoTimeout') simAction(`t=${World.currentTick} ${this.username} in ${message.constructor.name} ok=${success} delayed=${this.delayed} modal=${this.modalState} protect=${this.protect} target=${this.target ? this.target.constructor.name : '-'} at=${this.x},${this.z}`);
 
                 // todo: move out of model
