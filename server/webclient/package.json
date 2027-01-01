@@ -24,7 +24,7 @@
         "node-forge": "^1.6.0",
         "prettier": "^3.10.3",
         "terser": "^5.51.4",
-        "typescript-eslint": "^8.77.0"
+        "typescript-eslint": "^8.79.0"
     },
     "peerDependencies": {
         "typescript": "^5.0.0"
